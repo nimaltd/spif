@@ -111,10 +111,10 @@ Only the files the library needs are copied into your project, and the zip is le
 
 Run the same command again. The code is replaced. osal is updated only when spif needs a newer one. Your settings in `spif_config.h` and `osal_config.h`, between their `USER CODE` lines, are kept either way.
 
-By default you get the newest code on `main`. To hold a project on one release, add `--ref` with a tag, a branch or a commit:
+By default you get the newest code on `main`. To hold a project on one version, add `--ref` with a commit:
 
 ```bash
-libnima nimaltd/spif --ref v3.0.0
+libnima nimaltd/spif --ref ebac5aa
 ```
 
 ### Or copy the files in by hand
