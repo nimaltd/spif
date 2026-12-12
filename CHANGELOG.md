@@ -145,8 +145,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   They use the fast read now, which every chip takes at any clock.
 - Reading 0 bytes returned failure. It now succeeds and sends nothing.
 - `spif_init()` reports `SPIF_ERR_PROTECTED` for a fourth block protect bit
-  too: BP3 on Macronix and ISSI chips, and on Micron's N25Q and MT25Q. Set
-  alone it protects half the chip, and was not seen.
+  too: BP3 on Macronix and ISSI chips, on Winbond's above 16 MB, and on Micron's
+  N25Q and MT25Q. Set alone it protects a part of the chip, and was not seen.
+- `spif_init()` sees CMP on a Winbond W25Q, which turns the protection round:
+  with no other bit set the whole chip is protected.
+- `spif_init()` waits for a chip that still erases or stores a page, up to
+  `SPIF_TIMEOUT_BLOCK_MS`. After an MCU reset in the middle of an erase the chip
+  does not answer for its ID, and was reported as `SPIF_ERR_CHIP`.
+- With `SPIF_MODE_NON_BLOCKING`, `spif_read()`, `spif_write()` and the erases
+  keep the mutex until they have their result. They gave it back when the job
+  ended, and another thread using the chip right then could hide a failed write,
+  or have its own job moved on by the wrong thread and the mutex never given
+  back.
 - A `_nb` call refused with `SPIF_ERR_BUSY` no longer changes what
   `spif_wait()` reports: the job that runs, or has just ended, keeps its own
   result.

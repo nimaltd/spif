@@ -29,8 +29,8 @@
  * ****************************************************************************************************
 */
 
-/* How long init sleeps between questions to the chip, while it powers up or
-   writes a register, in every build. */
+/* How long init sleeps at a time while the chip powers up, and once after it
+   wakes it, in every build. */
 #define SPIF_POLL_MS                1U
 
 /* A chip takes no command for a while after power up: datasheets give up to
@@ -66,8 +66,9 @@
 /* Register bits. */
 #define SPIF_STATUS_BUSY            0x01U   /* Status 1: programming or erasing.          */
 #define SPIF_STATUS_BP              0x1CU   /* Status 1: BP0 to BP2, the same on all.     */
-#define SPIF_STATUS_BP3_BIT5        0x20U   /* Status 1: BP3 on Macronix and ISSI.        */
+#define SPIF_STATUS_BP3_BIT5        0x20U   /* Status 1: BP3, not on every maker.         */
 #define SPIF_STATUS_BP3_BIT6        0x40U   /* Status 1: BP3 on Micron N25Q and MT25Q.    */
+#define SPIF_STATUS2_CMP            0x40U   /* Winbond status 2: protects the rest.       */
 #define SPIF_STATUS_SWP             0x0CU   /* AT25DF status: sectors protected.          */
 #define SPIF_STATUS_ERRORS          0x60U   /* Spansion status: program or erase refused. */
 #define SPIF_FLAG_READY             0x80U   /* Micron flag status: not busy.              */
@@ -108,6 +109,7 @@
 #define SPIF_CMD_ERASE_SECTOR       0x20U
 #define SPIF_CMD_ERASE_SECTOR_4B    0x21U   /* Spansion */
 #define SPIF_CMD_CLEAR_STATUS       0x30U   /* Spansion */
+#define SPIF_CMD_READ_STATUS_2      0x35U   /* Winbond  */
 #define SPIF_CMD_READ_CONFIG        0x35U   /* SST26    */
 #define SPIF_CMD_UNIQUE_ID          0x4BU
 #define SPIF_CMD_CLEAR_FLAGS        0x50U   /* Micron   */
@@ -151,13 +153,10 @@ typedef struct
 */
 
 #if (SPIF_MODE == SPIF_MODE_BLOCKING)
-static spif_err_t spif_erase(spif_t *handle, uint8_t command, uint32_t number, uint32_t unit,
-                             uint32_t timeout_ms);
 static spif_err_t spif_receive(spif_t *handle, uint8_t *data, size_t len);
 #if (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
 static spif_err_t spif_until_moved(spif_t *handle);
 #endif
-static spif_err_t spif_until_done(spif_t *handle, uint32_t timeout_ms);
 #else
 static spif_err_t spif_erase_job(spif_t *handle, uint8_t command, uint32_t number, uint32_t unit,
                                  uint32_t timeout_ms);
@@ -174,6 +173,9 @@ static bool       spif_job_advance(spif_t *handle, uint32_t step);
 static void       spif_job_end(spif_t *handle, spif_err_t err);
 static spif_err_t spif_wait_started(spif_t *handle, spif_err_t err);
 #endif
+static spif_err_t spif_erase(spif_t *handle, uint8_t command, uint32_t number, uint32_t unit,
+                             uint32_t timeout_ms);
+static spif_err_t spif_until_done(spif_t *handle, uint32_t timeout_ms);
 static spif_err_t spif_check(const spif_t *handle, uint32_t address, size_t len);
 static spif_err_t spif_plan(const spif_t *handle, uint8_t command, uint32_t number, uint32_t unit,
                             uint32_t timeout_ms, spif_erase_t *erase);
@@ -197,7 +199,6 @@ static spif_err_t spif_command(spif_t *handle, uint8_t command, uint32_t address
                                uint8_t address_bytes, uint8_t dummy_bytes);
 static spif_err_t spif_register(spif_t *handle, uint8_t command, uint8_t *value);
 static spif_err_t spif_transfer(spif_t *handle, uint8_t *data, size_t len, bool receive);
-static spif_err_t spif_wait_ready(spif_t *handle, uint32_t timeout_ms);
 static spif_err_t spif_busy(spif_t *handle, bool *busy);
 static spif_err_t spif_refused(spif_t *handle, uint8_t clear);
 static uint32_t   spif_dice(const spif_t *handle);
@@ -231,6 +232,7 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
     spif_err_t err                = SPIF_ERR_CHIP;
     spif_err_t protection         = SPIF_ERR_NONE;
     uint8_t    id[SPIF_ID_BYTES]  = { 0U, 0U, 0U, 0U, 0U, 0U };
+    uint8_t    status             = 0U;
     uint32_t   size               = 0U;
 
     assert_param(handle != NULL);
@@ -273,6 +275,25 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
         }
 
         osal_delay_ms(SPIF_POLL_MS);
+
+        /* An MCU reset in the middle of an erase does not stop the chip, and
+           until it is done it answers a status read and nothing else, not even
+           for its ID. 0xFF is a line no chip drives, so no wait for that.
+           shortcut: asks one die of a stacked chip, since its size is not known
+           yet. Ask each once the ID is read, if a reset there is ever a problem. */
+        handle->manufacturer = 0U;
+        handle->family       = SPIF_FAMILY_STANDARD;
+        err                  = spif_register(handle, SPIF_CMD_READ_STATUS, &status);
+
+        if ((err == SPIF_ERR_NONE) && (status != 0xFFU) && ((status & SPIF_STATUS_BUSY) != 0U))
+        {
+            err = spif_until_done(handle, SPIF_TIMEOUT_BLOCK_MS);
+        }
+
+        if (err != SPIF_ERR_NONE)
+        {
+            break;
+        }
 
         spif_select(handle, true);
         err = spif_command(handle, SPIF_CMD_JEDEC_ID, 0U, 0U, 0U);
@@ -474,6 +495,89 @@ spif_err_t spif_write(spif_t *handle, uint32_t address, const uint8_t *data, siz
     return err;
 }
 
+#else
+
+/*****************************************************************************************************/
+/**
+ * @brief Read len bytes starting at address, and return once they are in. Not from an interrupt.
+ *
+ * spif_read_nb() and spif_wait() in one call, for code with nothing else to
+ * do meanwhile.
+ *
+ * @param[in,out] handle   Handle from spif_init().
+ * @param[in]     address  First byte to read.
+ * @param[out]    data     Where the bytes go. With DMA, in memory the DMA can reach.
+ * @param[in]     len      Bytes to read, up to the end of the chip.
+ * @return SPIF_ERR_NONE once every byte is in, or the SPIF_ERR_ value that says what went wrong.
+ */
+spif_err_t spif_read(spif_t *handle, uint32_t address, uint8_t *data, size_t len)
+{
+    spif_err_t err = SPIF_ERR_NONE;
+
+    assert_param(handle != NULL);
+    assert_param(data != NULL);
+
+    err = spif_check(handle, address, len);
+
+    if ((err == SPIF_ERR_NONE) && (len > 0U))
+    {
+        /* Held until the result is read. Given back when the job ends, another
+           thread could start its own job in between, and this call would
+           then move that one on and report how it went. */
+        err = spif_lock(handle);
+
+        if (err == SPIF_ERR_NONE)
+        {
+            err = spif_wait_started(handle, spif_read_nb(handle, address, data, len));
+            osal_mutex_unlock(&handle->mutex);
+        }
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Write len bytes at address, into flash erased beforehand, and return once stored.
+ *
+ * spif_write_nb() and spif_wait() in one call, for code with nothing else to
+ * do meanwhile. Not from an interrupt.
+ *
+ * @param[in,out] handle   Handle from spif_init().
+ * @param[in]     address  First byte to write.
+ * @param[in]     data     The bytes to write. With DMA, in memory the DMA can reach.
+ * @param[in]     len      Bytes to write, up to the end of the chip.
+ * @return SPIF_ERR_NONE once every page is stored, or the SPIF_ERR_ value that
+ *         says what went wrong. After an error, the pages before the failing one are written.
+ */
+spif_err_t spif_write(spif_t *handle, uint32_t address, const uint8_t *data, size_t len)
+{
+    spif_err_t err = SPIF_ERR_NONE;
+
+    assert_param(handle != NULL);
+    assert_param(data != NULL);
+
+    err = spif_check(handle, address, len);
+
+    if ((err == SPIF_ERR_NONE) && (len > 0U))
+    {
+        /* Held until the result is read. Given back when the job ends, another
+           thread could start its own job in between, and this call would
+           then move that one on and report how it went. */
+        err = spif_lock(handle);
+
+        if (err == SPIF_ERR_NONE)
+        {
+            err = spif_wait_started(handle, spif_write_nb(handle, address, data, len));
+            osal_mutex_unlock(&handle->mutex);
+        }
+    }
+
+    return err;
+}
+
+#endif /* SPIF_MODE == SPIF_MODE_BLOCKING */
+
 /*****************************************************************************************************/
 /**
  * @brief Erase one sector, the smallest part the chip erases, and return once it is erased.
@@ -545,105 +649,6 @@ spif_err_t spif_erase_chip(spif_t *handle)
 
     return spif_erase(handle, SPIF_CMD_ERASE_CHIP, 0U, 0U, spif_chip_time(handle));
 }
-
-#else
-
-/*****************************************************************************************************/
-/**
- * @brief Read len bytes starting at address, and return once they are in. Not from an interrupt.
- *
- * spif_read_nb() and spif_wait() in one call, for code with nothing else to
- * do meanwhile.
- *
- * @param[in,out] handle   Handle from spif_init().
- * @param[in]     address  First byte to read.
- * @param[out]    data     Where the bytes go. With DMA, in memory the DMA can reach.
- * @param[in]     len      Bytes to read, up to the end of the chip.
- * @return SPIF_ERR_NONE once every byte is in, or the SPIF_ERR_ value that says what went wrong.
- */
-spif_err_t spif_read(spif_t *handle, uint32_t address, uint8_t *data, size_t len)
-{
-    return spif_wait_started(handle, spif_read_nb(handle, address, data, len));
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Write len bytes at address, into flash erased beforehand, and return once stored.
- *
- * spif_write_nb() and spif_wait() in one call, for code with nothing else to
- * do meanwhile. Not from an interrupt.
- *
- * @param[in,out] handle   Handle from spif_init().
- * @param[in]     address  First byte to write.
- * @param[in]     data     The bytes to write. With DMA, in memory the DMA can reach.
- * @param[in]     len      Bytes to write, up to the end of the chip.
- * @return SPIF_ERR_NONE once every page is stored, or the SPIF_ERR_ value that
- *         says what went wrong. After an error, the pages before the failing one are written.
- */
-spif_err_t spif_write(spif_t *handle, uint32_t address, const uint8_t *data, size_t len)
-{
-    return spif_wait_started(handle, spif_write_nb(handle, address, data, len));
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Erase one sector, the smallest part the chip erases, and return once it is erased.
- *
- * spif_erase_sector_nb() and spif_wait() in one call. Not from an interrupt.
- *
- * @param[in,out] handle  Handle from spif_init().
- * @param[in]     sector  Sector number, SPIF_ADDRESS_TO_SECTOR() of an address in it.
- * @return SPIF_ERR_NONE once erased, or the SPIF_ERR_ value that says what went wrong.
- */
-spif_err_t spif_erase_sector(spif_t *handle, uint32_t sector)
-{
-    return spif_wait_started(handle, spif_erase_sector_nb(handle, sector));
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Erase one 32 KB block, by its number, and return once erased. As spif_erase_sector().
- *
- * @param[in,out] handle   Handle from spif_init().
- * @param[in]     block32  Block number, SPIF_ADDRESS_TO_BLOCK32() of an address in it.
- * @return SPIF_ERR_NONE once erased, or the SPIF_ERR_ value that says what went
- *         wrong. SPIF_ERR_INVALID on a chip whose sectors are bigger than 32 KB.
- */
-spif_err_t spif_erase_block32(spif_t *handle, uint32_t block32)
-{
-    return spif_wait_started(handle, spif_erase_block32_nb(handle, block32));
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Erase one 64 KB block, by its number, and return once erased. As spif_erase_sector().
- *
- * @param[in,out] handle  Handle from spif_init().
- * @param[in]     block   Block number, SPIF_ADDRESS_TO_BLOCK() of an address in it.
- * @return SPIF_ERR_NONE once erased, or the SPIF_ERR_ value that says what went
- *         wrong. SPIF_ERR_INVALID on a chip whose sectors are bigger than 64 KB.
- */
-spif_err_t spif_erase_block(spif_t *handle, uint32_t block)
-{
-    return spif_wait_started(handle, spif_erase_block_nb(handle, block));
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Erase the whole chip, and return once it is erased. As spif_erase_sector().
- *
- * A 16 MB chip can take up to 200 s, so code with more to do meanwhile starts
- * it with spif_erase_chip_nb() instead.
- *
- * @param[in,out] handle  Handle from spif_init().
- * @return SPIF_ERR_NONE once erased, or the SPIF_ERR_ value that says what went wrong.
- */
-spif_err_t spif_erase_chip(spif_t *handle)
-{
-    return spif_wait_started(handle, spif_erase_chip_nb(handle));
-}
-
-#endif /* SPIF_MODE == SPIF_MODE_BLOCKING */
 
 /*****************************************************************************************************/
 /**
@@ -1137,32 +1142,39 @@ static spif_err_t spif_until_moved(spif_t *handle)
 
 #endif
 
+#else
+
 /*****************************************************************************************************/
 /**
- * @brief Wait until the chip has finished a page, an erase or a register.
+ * @brief Erase one sector or block, or the whole chip, and return once it is done.
  *
- * @param[in,out] handle      Handle of the chip.
- * @param[in]     timeout_ms  Time it may take.
- * @return SPIF_ERR_NONE, SPIF_ERR_TIMEOUT, SPIF_ERR_PROTECTED or SPIF_ERR_SPI.
+ * @param[in,out] handle      Handle from spif_init().
+ * @param[in]     command     The erase command, 0 when the chip has none for this size.
+ * @param[in]     number      Which sector or block.
+ * @param[in]     unit        Bytes one number covers, or 0 for the whole chip.
+ * @param[in]     timeout_ms  Time allowed for one erase of this size.
+ * @return SPIF_ERR_NONE once erased, or the SPIF_ERR_ value that says what went wrong.
  */
-static spif_err_t spif_until_done(spif_t *handle, uint32_t timeout_ms)
+static spif_err_t spif_erase(spif_t *handle, uint8_t command, uint32_t number, uint32_t unit,
+                             uint32_t timeout_ms)
 {
-    uint32_t   start = HAL_GetTick();
-    spif_err_t err   = SPIF_ERR_BUSY;
+    spif_erase_t erase;
+    spif_err_t   err = spif_plan(handle, command, number, unit, timeout_ms, &erase);
 
-    /* Asked after a sleep, not before: a page takes about half a millisecond
-       and an erase far longer, so asking straight away would only find it
-       busy. */
-    while (err == SPIF_ERR_BUSY)
+    if (err == SPIF_ERR_NONE)
     {
-        osal_pause();
-        err = spif_done(handle, start, timeout_ms);
+        /* Held until the result is read, as in spif_read(). */
+        err = spif_lock(handle);
+
+        if (err == SPIF_ERR_NONE)
+        {
+            err = spif_wait_started(handle, spif_erase_job(handle, command, number, unit, timeout_ms));
+            osal_mutex_unlock(&handle->mutex);
+        }
     }
 
     return err;
 }
-
-#else
 
 /*****************************************************************************************************/
 /**
@@ -1478,6 +1490,31 @@ static spif_err_t spif_wait_started(spif_t *handle, spif_err_t err)
 }
 
 #endif /* SPIF_MODE == SPIF_MODE_BLOCKING */
+
+/*****************************************************************************************************/
+/**
+ * @brief Wait until the chip has finished a page, an erase or a register.
+ *
+ * @param[in,out] handle      Handle of the chip.
+ * @param[in]     timeout_ms  Time it may take.
+ * @return SPIF_ERR_NONE, SPIF_ERR_TIMEOUT, SPIF_ERR_PROTECTED or SPIF_ERR_SPI.
+ */
+static spif_err_t spif_until_done(spif_t *handle, uint32_t timeout_ms)
+{
+    uint32_t   start = HAL_GetTick();
+    spif_err_t err   = SPIF_ERR_BUSY;
+
+    /* Asked after a sleep, not before: a page takes about half a millisecond
+       and an erase far longer, so asking straight away would only find it
+       busy. */
+    while (err == SPIF_ERR_BUSY)
+    {
+        osal_pause();
+        err = spif_done(handle, start, timeout_ms);
+    }
+
+    return err;
+}
 
 /*****************************************************************************************************/
 /**
@@ -2006,7 +2043,7 @@ static spif_err_t spif_unlock(spif_t *handle)
 
                 if (err == SPIF_ERR_NONE)
                 {
-                    err = spif_wait_ready(handle, SPIF_TIMEOUT_STATUS_MS);
+                    err = spif_until_done(handle, SPIF_TIMEOUT_STATUS_MS);
                 }
             }
 
@@ -2018,11 +2055,13 @@ static spif_err_t spif_unlock(spif_t *handle)
             }
         }
         else if ((handle->manufacturer == SPIF_MANUFACTURER_MACRONIX) ||
-                 (handle->manufacturer == SPIF_MANUFACTURER_ISSI))
+                 (handle->manufacturer == SPIF_MANUFACTURER_ISSI) ||
+                 ((handle->manufacturer == SPIF_MANUFACTURER_WINBOND) &&
+                  (handle->address_bytes == 4U)))
         {
-            /* A fourth bit, which alone protects half the chip. On a Winbond
-               or a GigaDevice that bit only says which end BP0 to BP2 count
-               from, and protects nothing without them. */
+            /* A fourth bit, which protects a part of the chip alone. On a
+               Winbond up to 16 MB that bit only says which end BP0 to BP2
+               count from, and protects nothing without them. */
             mask |= SPIF_STATUS_BP3_BIT5;
         }
         else if (handle->family == SPIF_FAMILY_MICRON)
@@ -2043,6 +2082,19 @@ static spif_err_t spif_unlock(spif_t *handle)
         if ((err == SPIF_ERR_NONE) && ((value & mask) != 0U))
         {
             err = SPIF_ERR_PROTECTED;
+        }
+
+        /* CMP turns a Winbond's protection round, so with no BP bit set the
+           whole chip is protected. The W25X, below type 40h, has no status 2. */
+        if ((err == SPIF_ERR_NONE) && (handle->manufacturer == SPIF_MANUFACTURER_WINBOND) &&
+            (handle->memory_type >= 0x40U))
+        {
+            err = spif_register(handle, SPIF_CMD_READ_STATUS_2, &value);
+
+            if ((err == SPIF_ERR_NONE) && ((value & SPIF_STATUS2_CMP) != 0U))
+            {
+                err = SPIF_ERR_PROTECTED;
+            }
         }
     }
 
@@ -2264,39 +2316,6 @@ static spif_err_t spif_transfer(spif_t *handle, uint8_t *data, size_t len, bool 
                                             SPIF_TIMEOUT_TRANSFER_MS);
         err    = spif_hal_error(status);
         done  += chunk;
-    }
-
-    return err;
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Wait until the chip has finished writing a register, at init.
- *
- * @param[in,out] handle      Handle of the chip.
- * @param[in]     timeout_ms  Time allowed.
- * @return SPIF_ERR_NONE, SPIF_ERR_TIMEOUT, SPIF_ERR_PROTECTED or SPIF_ERR_SPI.
- */
-static spif_err_t spif_wait_ready(spif_t *handle, uint32_t timeout_ms)
-{
-    uint32_t   start = HAL_GetTick();
-    spif_err_t err   = SPIF_ERR_NONE;
-    bool       busy  = true;
-
-    while ((err == SPIF_ERR_NONE) && busy)
-    {
-        /* Sleep first: a page takes about half a millisecond and an erase far
-           longer, so asking straight away would only find it busy. With an
-           RTOS other threads run meanwhile, and without one it is HAL_Delay(). */
-        osal_delay_ms(SPIF_POLL_MS);
-
-        err = spif_busy(handle, &busy);
-
-        /* Asked first, so a chip that finishes right at the end still counts. */
-        if ((err == SPIF_ERR_NONE) && busy && (spif_remaining(start, timeout_ms) == 0U))
-        {
-            err = SPIF_ERR_TIMEOUT;
-        }
     }
 
     return err;

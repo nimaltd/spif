@@ -149,6 +149,7 @@ typedef struct
     bool              wel;                /**< Write enable latch.                          */
     bool              never_ready;        /**< Stays busy for ever once it starts.          */
     uint8_t           bp;                 /**< BP0 up, from status bit 2: non zero protects. */
+    bool              cmp;                /**< Winbond: the protection turned round.        */
     bool              locked;             /**< SST26 or AT25DF lock, set at power up.       */
     bool              locked_for_ever;    /**< SST26: a block locked for good.              */
     bool              sprl;               /**< AT25DF: the lock on the protection.          */
@@ -225,6 +226,9 @@ static bool               mutex_create_fails = false;
 static const osal_mutex_t *mutex_created_at  = NULL;
 static int                mutex_creates      = 0;
 static int                mutex_takes        = 0;
+
+/* What another thread does the moment the mutex is free, once. */
+static void               (*on_mutex_free)(void) = NULL;
 static int                mutex_gives        = 0;
 static int                mutex_held         = 0;
 static uint32_t           mutex_last_wait    = 0U;
@@ -581,7 +585,7 @@ osal_err_t osal_mutex_lock(osal_mutex_t *mutex, uint32_t timeout_ms)
         chip_fault("asked for a mutex init never made");
     }
 
-    if (mutex_held != 0)
+    if (mutex_held > (USES_JOBS ? 1 : 0))
     {
         chip_fault("took a mutex it already held");
     }
@@ -620,6 +624,14 @@ void osal_mutex_unlock(osal_mutex_t *mutex)
     }
 
     mutex_gives++;
+
+    if ((mutex_held == 0) && (on_mutex_free != NULL))
+    {
+        void (*other_thread)(void) = on_mutex_free;
+
+        on_mutex_free = NULL;
+        other_thread();
+    }
 }
 
 /*****************************************************************************************************/
@@ -874,9 +886,10 @@ void test_init_wakes_the_chip_first(void)
     mutex_created_at = NULL;
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
 
-    TEST_ASSERT_TRUE(chip.log_len >= 2);
+    TEST_ASSERT_TRUE(chip.log_len >= 3);
     TEST_ASSERT_EQUAL_HEX8(0xABU, chip.log[0]);
-    TEST_ASSERT_EQUAL_HEX8(0x9FU, chip.log[1]);
+    TEST_ASSERT_EQUAL_HEX8(0x05U, chip.log[1]);
+    TEST_ASSERT_EQUAL_HEX8(0x9FU, chip.log[2]);
 }
 
 /*****************************************************************************************************/
@@ -1085,6 +1098,7 @@ void test_at25df_is_unlocked_at_init(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, write_all(0x100U, pattern, 64U));
     TEST_ASSERT_EQUAL_MEMORY(pattern, &chip_mem[0x100U], 64U);
 
+#if (OSAL_RTOS != OSAL_RTOS_NONE)
     /* Each status write takes the chip a while, which init sleeps through
        rather than spins: the wake up, then at least once for each of two. */
     chip_new(KIND_AT25DF, SPIF_MANUFACTURER_ATMEL, 0x47U, 0x01U, 0x400000UL);
@@ -1092,6 +1106,7 @@ void test_at25df_is_unlocked_at_init(void)
     counts_clear();
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
     TEST_ASSERT_TRUE_MESSAGE(sleeps >= 3, "spun on the status write instead of sleeping");
+#endif
 
     /* With WP low the lock on the lock cannot be lifted. */
     chip_new(KIND_AT25DF, SPIF_MANUFACTURER_ATMEL, 0x47U, 0x01U, 0x400000UL);
@@ -1130,8 +1145,8 @@ void test_a_fourth_protection_bit_is_seen_where_there_is_one(void)
     chip.bp          = 0x08U;
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_PROTECTED, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
 
-    /* On a Winbond or a GigaDevice bits 5 and 6 only say which end BP0 to BP2
-       count from, and protect nothing without them. */
+    /* On a 16 MB Winbond or GigaDevice bits 5 and 6 only say which end BP0 to
+       BP2 count from, and protect nothing without them. */
     chip_reset(SPIF_MANUFACTURER_WINBOND, CHIP_16MB);
     mutex_created_at = NULL;
     chip.bp          = 0x18U;
@@ -1152,6 +1167,92 @@ void test_a_fourth_protection_bit_is_seen_where_there_is_one(void)
     mutex_created_at = NULL;
     chip.bp          = 0x08U;
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A Winbond above 16 MB has a fourth protection bit, and every W25Q can turn its protection round.
+ */
+void test_winbond_protection_beyond_the_first_bits_is_seen(void)
+{
+    /* BP3 alone protects 8 MB of a W25Q256. */
+    chip_reset(SPIF_MANUFACTURER_WINBOND, 0x19U);
+    chip.bp = 0x08U;
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_PROTECTED, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
+
+    /* CMP with no BP bit set protects the whole chip. */
+    chip_reset(SPIF_MANUFACTURER_WINBOND, CHIP_16MB);
+    mutex_created_at = NULL;
+    chip.cmp         = true;
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_PROTECTED, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
+
+    /* The W25X has no status 2, and what reads back then means nothing. */
+    chip_reset(SPIF_MANUFACTURER_WINBOND, CHIP_16MB);
+    mutex_created_at = NULL;
+    chip.id[1]       = 0x30U;
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A chip an MCU reset left erasing is waited for, not reported missing.
+ */
+void test_init_waits_for_an_erase_still_running(void)
+{
+    now_us                = 50000U;
+    chip.busy_until_us[0] = now_us + 400000U;
+
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, chip.faults, chip.fault);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A chip that stays busy ends init in a timeout, and no chip at all is reported at once.
+ */
+void test_init_does_not_wait_for_ever_for_a_busy_chip(void)
+{
+    uint32_t start = 0U;
+
+    now_us                = 50000U;
+    chip.never_ready      = true;
+    chip.busy_until_us[0] = 1U;
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_TIMEOUT, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
+
+    chip_reset(SPIF_MANUFACTURER_WINBOND, CHIP_16MB);
+    chip.present = false;
+    start        = HAL_GetTick();
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_CHIP, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
+    TEST_ASSERT_TRUE_MESSAGE((HAL_GetTick() - start) < 10U, "waited for a chip that is not there");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Another thread's read, which works.
+ */
+static void other_thread_reads(void)
+{
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read(&flash, 0U, readback, 1U));
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A failed write or erase says so even when another thread uses the chip the moment it is free.
+ */
+void test_another_thread_does_not_hide_an_error(void)
+{
+    chip_new(KIND_MICRON, SPIF_MANUFACTURER_MICRON, 0xBAU, CHIP_16MB, 0x1000000UL);
+    chip.bp = 2U;
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_PROTECTED, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
+
+    on_mutex_free = other_thread_reads;
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_PROTECTED, spif_write(&flash, 0U, pattern, 512U));
+    TEST_ASSERT_NULL_MESSAGE(on_mutex_free, "the other thread never ran");
+
+    on_mutex_free = other_thread_reads;
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_PROTECTED, spif_erase_sector(&flash, 3U));
+    TEST_ASSERT_NULL_MESSAGE(on_mutex_free, "the other thread never ran");
+    TEST_ASSERT_EQUAL_INT(0, mutex_held);
 }
 
 /*****************************************************************************************************/
@@ -2115,8 +2216,11 @@ void test_a_call_while_a_job_runs_is_refused(void)
     transfers = chip.transfers;
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_read_nb(&flash, 0U, readback, 4U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, flash.job_result);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_write_nb(&flash, 0U, pattern, 4U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, flash.job_result);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_erase_sector_nb(&flash, 2U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, flash.job_result);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_erase_block32_nb(&flash, 2U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_erase_block_nb(&flash, 2U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_erase_chip_nb(&flash));
@@ -2875,8 +2979,10 @@ void test_the_mutex_wait_is_the_configured_one(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_unique_id(&flash, id));
     TEST_ASSERT_EQUAL_UINT32(SPIF_TIMEOUT_MUTEX_MS, mutex_last_wait);
 
-    TEST_ASSERT_EQUAL_INT(4, mutex_takes);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(4, mutex_gives, "a call kept the mutex");
+    /* A call that waits for a job takes it twice: once for the job, and once
+       around it until the result is read. */
+    TEST_ASSERT_EQUAL_INT(USES_JOBS ? 7 : 4, mutex_takes);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(mutex_takes, mutex_gives, "a call kept the mutex");
 }
 
 /*****************************************************************************************************/
@@ -2915,6 +3021,10 @@ int main(void)
 
     RUN_TEST(test_write_protection_is_reported);
     RUN_TEST(test_a_fourth_protection_bit_is_seen_where_there_is_one);
+    RUN_TEST(test_winbond_protection_beyond_the_first_bits_is_seen);
+    RUN_TEST(test_init_waits_for_an_erase_still_running);
+    RUN_TEST(test_init_does_not_wait_for_ever_for_a_busy_chip);
+    RUN_TEST(test_another_thread_does_not_hide_an_error);
     RUN_TEST(test_sst26_is_unlocked_at_init);
     RUN_TEST(test_at25df_is_unlocked_at_init);
     RUN_TEST(test_esmt_is_unlocked_at_init);
@@ -3113,6 +3223,7 @@ static void counts_clear(void)
     chip.log_len          = 0;
     memset(chip.count, 0, sizeof(chip.count));
     mutex_takes           = 0;
+    on_mutex_free         = NULL;
     mutex_gives           = 0;
     mutex_held            = 0;
     mutex_last_wait       = 0U;
@@ -3251,8 +3362,13 @@ static void chip_take(uint8_t byte)
         }
         else if (chip_busy() && (byte != 0x05U) && (byte != 0x70U) && (byte != 0xC2U))
         {
-            /* A busy chip answers a status read and nothing else. */
-            chip_fault("spoke to the chip while it was busy");
+            /* A busy chip answers a status read and nothing else. The wake up is
+               sent before anyone can know, and does it no harm. */
+            if (byte != 0xABU)
+            {
+                chip_fault("spoke to the chip while it was busy");
+            }
+
             chip.ignored = true;
         }
         else
@@ -3304,6 +3420,10 @@ static uint8_t chip_give(void)
     else if ((opcode == 0x70U) && (chip.kind == KIND_MICRON))
     {
         out = (uint8_t)((chip_busy() ? 0x00U : 0x80U) | chip.flags);
+    }
+    else if ((opcode == 0x35U) && (chip.id[0] == SPIF_MANUFACTURER_WINBOND) && (chip.id[1] >= 0x40U))
+    {
+        out = chip.cmp ? 0x40U : 0x00U;
     }
     else if ((opcode == 0x35U) && (chip.kind == KIND_SST26))
     {

@@ -402,7 +402,7 @@ littlefs has its own BSD-3-Clause license, and its `LICENSE.md` is installed wit
 
 ### Write protection
 
-`spif_init()` reads the chip's protection bits, BP0 to BP2, which every maker keeps in the same place. If any is set it returns `SPIF_ERR_PROTECTED`. The handle still works: reads do, and so do writes outside the protected part. But most chips ignore a write or an erase in the protected part without a word, so the chip has to be unprotected first, by whatever set those bits.
+`spif_init()` reads the chip's protection bits: BP0 to BP2, which every maker keeps in the same place, BP3 on Macronix, ISSI, Micron N25Q and MT25Q and on Winbond above 16 MB, and CMP on a Winbond W25Q, which turns the protection round. If any is set it returns `SPIF_ERR_PROTECTED`. The separate lock of each block that a Winbond has with its WPS bit set is not read. The handle still works: reads do, and so do writes outside the protected part. But most chips ignore a write or an erase in the protected part without a word, so the chip has to be unprotected first, by whatever set those bits.
 
 An SST26 or an AT25DF locks itself at every power up, by design, and `spif_init()` unlocks it. `SPIF_ERR_PROTECTED` from one of those means a lock that cannot be lifted: an SST26 block locked for ever, or an AT25DF whose WP pin is held low.
 
@@ -427,7 +427,7 @@ void StartDefaultTask(void *argument)
 }
 ```
 
-With `SPIF_MODE_NON_BLOCKING`, a job holds the mutex from the call that starts it until `spif_process()` or `spif_wait()` sees it end, so call those from the thread that started it. A call from another thread while a job runs gets `SPIF_ERR_BUSY` at once, rather than waiting, so that thread can try again later. `spif_wait()` sleeps between its questions; a loop of your own around `spif_process()` should too, `osDelay(1)` for one, rather than spin.
+With `SPIF_MODE_NON_BLOCKING`, a job holds the mutex from the call that starts it until `spif_process()` or `spif_wait()` sees it end, so call those from the thread that started it. A call from another thread while a job runs gets `SPIF_ERR_BUSY` at once, rather than waiting, so that thread can try again later. Keep the `_nb` calls of one chip, with their `spif_process()` and `spif_wait()`, to one thread, and let no other thread use that chip: `spif_wait()` reports the chip's last job, whoever started it. The calls that wait, without `_nb`, are safe from any number of threads. `spif_wait()` sleeps between its questions; a loop of your own around `spif_process()` should too, `osDelay(1)` for one, rather than spin.
 
 The mutex is per chip, not per bus. Two devices on one SPI bus used from two threads at once would collide. Usually the HAL refuses the second transfer, which comes back as `SPIF_ERR_SPI`, but that is luck rather than safety. Use both from one thread, or guard the bus with a mutex of your own.
 
@@ -570,6 +570,8 @@ You also no longer need CubeMX's "Generate peripheral initialization as a pair o
 ## 🛠️ Troubleshooting
 
 **`spif_init()` returns `SPIF_ERR_CHIP`.** The chip's answer to the JEDEC ID command is in `flash.manufacturer` and `flash.memory_type`. Both `0xFF`, or both `0x00`, means nothing answered: check MISO and MOSI are not swapped, the chip select pin, the supply, the SPI mode (0 or 3), and that WP and HOLD are tied high. A real maker there, such as `0xBF` with `0x25` for an SST25, means a chip spif does not support.
+
+**`spif_init()` returns `SPIF_ERR_TIMEOUT`.** The chip is still busy, most often with a chip erase that an MCU reset did not stop. `spif_init()` waits `SPIF_TIMEOUT_BLOCK_MS`, enough for any sector or block. Call it again until the chip has finished.
 
 **`spif_init()` returns `SPIF_ERR_PROTECTED`.** See [Write protection](#write-protection). The bits are usually left by a programmer, or by earlier firmware.
 
