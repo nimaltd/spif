@@ -1,7 +1,6 @@
 /**
  * @file        main.h
  * @brief       Host stub standing in for the CubeMX generated main.h and the HAL.
- * @version     3.0.0
  *
  * @author      Nima Askari (NimaLTD)
  * @website     https://nimaltd.com

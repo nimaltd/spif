@@ -1,7 +1,6 @@
 /**
  * @file        osal.h
  * @brief       Host fake standing in for nimaltd/osal, so the tests decide what it answers.
- * @version     3.0.0
  *
  * @author      Nima Askari (NimaLTD)
  * @website     https://nimaltd.com

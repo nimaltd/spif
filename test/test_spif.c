@@ -1,7 +1,6 @@
 /**
  * @file        test_spif.c
  * @brief       Host unit tests for the spif library, built on Unity.
- * @version     3.0.0
  *
  * @author      Nima Askari (NimaLTD)
  * @website     https://nimaltd.com

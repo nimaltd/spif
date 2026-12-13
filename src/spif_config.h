@@ -1,7 +1,6 @@
 /**
  * @file        spif_config.h
  * @brief       Build time configuration for the spif library.
- * @version     3.0.0
  *
  * @author      Nima Askari (NimaLTD)
  * @website     https://nimaltd.com

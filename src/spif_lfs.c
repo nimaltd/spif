@@ -1,7 +1,6 @@
 /**
  * @file        spif_lfs.c
  * @brief       LittleFS on a flash chip that spif drives.
- * @version     3.0.0
  *
  * @author      Nima Askari (NimaLTD)
  * @website     https://nimaltd.com

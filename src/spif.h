@@ -1,7 +1,6 @@
 /**
  * @file        spif.h
  * @brief       Driver for SPI NOR flash, W25Qxx and compatible, on the STM32 HAL.
- * @version     3.0.0
  *
  * @author      Nima Askari (NimaLTD)
  * @website     https://nimaltd.com
@@ -31,6 +30,7 @@
 
 #include "main.h"
 #include "osal.h"
+#include "spif_version.h"
 #include "spif_config.h"
 
 /*

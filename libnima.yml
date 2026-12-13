@@ -1,9 +1,12 @@
 # Read by libNIMA. See https://github.com/nimaltd/libNIMA
 #
-# There is no version here. libNIMA reads it from the @version tag in
-# spif.h, so the source files are the only place it is written.
+# The version is written here only. libNIMA makes src/spif_version.h from it on
+# every install. The copy in the repository is for those who use the code without
+# libNIMA, and --lint says when the two differ.
 
 name: spif
+version: 3.0.0
+version_header: src/spif_version.h
 description: Driver for SPI NOR flash, W25Qxx and compatible, on the STM32 HAL
 repository: https://github.com/nimaltd/spif
 license: Apache-2.0
@@ -23,7 +26,7 @@ provides: []
 
 # What the project has to offer before this library works.
 requires:
-  libnima: 1.0.0       # the oldest libNIMA that reads this file
+  libnima: 1.5.0       # the oldest libNIMA that reads this file
   libraries:
     - nimaltd/osal >= 1.1.0   # the mutex, osal_pause() and osal_yield(), bare metal or RTOS
   peripherals:

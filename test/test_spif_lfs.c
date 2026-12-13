@@ -1,7 +1,6 @@
 /**
  * @file        test_spif_lfs.c
  * @brief       Host unit tests for the LittleFS port, built on Unity.
- * @version     3.0.0
  *
  * @author      Nima Askari (NimaLTD)
  * @website     https://nimaltd.com

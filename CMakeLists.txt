@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
+# The version is written once, in libnima.yml, so there is none here.
 project(spif
-    VERSION     3.0.0
     LANGUAGES   C
     DESCRIPTION "Driver for SPI NOR flash, W25Qxx and compatible, on the STM32 HAL"
     HOMEPAGE_URL "https://github.com/nimaltd/spif")

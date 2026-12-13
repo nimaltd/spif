@@ -123,6 +123,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - CMake build, and an `installer.yml` for installing with stm32-installer 1.9.0
   or newer, from
   GitHub or from a downloaded zip.
+- `spif_version.h`, with `SPIF_VERSION` for `#if` and `SPIF_VERSION_STRING` to print.
+  The version is written once, in `libnima.yml`, and the files carry no
+  `@version` line.
 
 ### Removed
 

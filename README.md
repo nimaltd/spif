@@ -70,7 +70,7 @@ Not supported, and refused by `spif_init()` with `SPIF_ERR_CHIP`:
 ## 📁 Layout
 
 ```
-src/    spif.h, spif.c, spif_config.h
+src/    spif.h, spif.c, spif_config.h, spif_version.h
         spif_lfs.h, spif_lfs.c     the LittleFS port, installed when asked for
 test/   host unit tests, run on a PC
 ```
@@ -78,6 +78,9 @@ test/   host unit tests, run on a PC
 Installed into a project, the code keeps its `src/` folder, with the README,
 changelog and licence files around it. There is no `test/`: the section below
 about the tests refers to this repository, not to an installed copy.
+
+`spif_version.h` is for code that needs to know the version:
+`#if SPIF_VERSION >= SPIF_VERSION_OF(3, 0, 0)`, or `SPIF_VERSION_STRING` to print it.
 
 ---
 
@@ -119,7 +122,7 @@ libnima nimaltd/spif --ref ebac5aa
 
 ### Or copy the files in by hand
 
-1. Copy `src/spif.h` and `src/spif_config.h` into your project's `Core/Inc`
+1. Copy `src/spif.h`, `src/spif_version.h` and `src/spif_config.h` into your project's `Core/Inc`
 2. Copy `src/spif.c` into your project's `Core/Src`
 3. Copy every header in the `src` folder of [osal](https://github.com/nimaltd/osal) into `Core/Inc`
 4. For LittleFS, also copy `src/spif_lfs.h` and `src/spif_lfs.c`, and the `lfs*.h` and `lfs*.c` files of [littlefs](https://github.com/nimaltd/littlefs), and add `LFS_DEFINES=lfs_defines.h` to your project's defines, beside `USE_HAL_DRIVER`
