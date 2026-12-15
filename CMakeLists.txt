@@ -1,51 +1,33 @@
 cmake_minimum_required(VERSION 3.16)
 
-# The version is written once, in libnima.yml, so there is none here.
-project(spif
-    LANGUAGES   C
-    DESCRIPTION "Driver for SPI NOR flash, W25Qxx and compatible, on the STM32 HAL"
-    HOMEPAGE_URL "https://github.com/nimaltd/spif")
+# For a CMake project that does not use libnima. In your CMakeLists.txt:
+#
+#   add_subdirectory(osal)
+#   add_subdirectory(spif)
+#   target_link_libraries(${CMAKE_PROJECT_NAME} nimaltd::spif)
+#
+# INTERFACE on purpose, the same kind of target libnima writes: spif.c is
+# compiled as part of your own target, so it finds main.h and the HAL with your
+# include paths and defines. The host tests are a project of their own, in test/.
 
-option(SPIF_BUILD_TESTS "Build the host unit tests" OFF)
+add_library(spif_lib INTERFACE)
+add_library(nimaltd::spif ALIAS spif_lib)
+
+target_sources(spif_lib INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src/spif.c)
+target_include_directories(spif_lib INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(spif_lib INTERFACE c_std_11)
+
+# spif waits and locks through osal. Add it to the build as well, with
+# add_subdirectory(osal), before or after this one.
+target_link_libraries(spif_lib INTERFACE nimaltd::osal)
+
+# The LittleFS port, what libnima's littlefs option brings. Set SPIF_LITTLEFS on
+# before add_subdirectory(spif), and add nimaltd/littlefs to the build as well,
+# with add_subdirectory(littlefs): it brings lfs.h and the LFS_DEFINES every file
+# using it is built with.
 option(SPIF_LITTLEFS "Build the LittleFS port, src/spif_lfs.c, with nimaltd::littlefs" OFF)
 
-# spif.h includes the platform main.h, which it does not ship, for the HAL's
-# SPI and GPIO types. Point SPIF_CONFIG_DIR at the folder holding it, normally
-# Core/Inc in a CubeMX project. The tests supply a stub instead.
-if(SPIF_BUILD_TESTS AND NOT DEFINED SPIF_CONFIG_DIR)
-    set(SPIF_CONFIG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/test/stub")
-endif()
-
-add_library(spif STATIC src/spif.c)
-add_library(nimaltd::spif ALIAS spif)
-
-target_include_directories(spif PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
-
-target_compile_features(spif PUBLIC c_std_11)
-
-if(DEFINED SPIF_CONFIG_DIR)
-    target_include_directories(spif PUBLIC ${SPIF_CONFIG_DIR})
-endif()
-
-# spif waits and locks through osal. Add nimaltd/osal to the build as well, with
-# add_subdirectory(osal), before or after this one. The tests use a fake osal
-# instead, which lets them hold or refuse the mutex.
-if(SPIF_BUILD_TESTS)
-    target_include_directories(spif PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/test/fake)
-else()
-    target_link_libraries(spif PUBLIC nimaltd::osal)
-endif()
-
-# The LittleFS port, what the installer's littlefs option brings. Add
-# nimaltd/littlefs to the build as well, with add_subdirectory(littlefs): it
-# brings lfs.h and the LFS_DEFINES every file using it is built with.
 if(SPIF_LITTLEFS)
-    target_sources(spif PRIVATE src/spif_lfs.c)
-    target_link_libraries(spif PUBLIC nimaltd::littlefs)
-endif()
-
-if(SPIF_BUILD_TESTS)
-    enable_testing()
-    add_subdirectory(test)
+    target_sources(spif_lib INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src/spif_lfs.c)
+    target_link_libraries(spif_lib INTERFACE nimaltd::littlefs)
 endif()

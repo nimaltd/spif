@@ -1,3 +1,19 @@
+# The host tests, a CMake project of their own: python test/run_tests.py builds
+# and runs them. The CMakeLists.txt at the top of the repository is the one for
+# your application, and has nothing of the tests.
+cmake_minimum_required(VERSION 3.16)
+project(spif_tests LANGUAGES C)
+enable_testing()
+
+# spif as the tests build it. The stub main.h stands in for your project's, and the
+# osal in fake/ for the real one.
+add_library(spif STATIC ../src/spif.c)
+target_include_directories(spif PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/stub
+    ${CMAKE_CURRENT_SOURCE_DIR}/fake)
+target_compile_features(spif PUBLIC c_std_11)
+
 # Unity is vendored in test/unity. It is third party code, so it is built as its
 # own target and is deliberately left out of this project's -Werror.
 add_library(unity STATIC unity/unity.c)
@@ -16,10 +32,10 @@ set(SPIF_WARNINGS -Wall -Wextra -Wpedantic -Werror)
 # gives every setting itself. The definitions are PUBLIC so the test file is
 # built with the same settings as the driver it tests.
 function(spif_suite name)
-    add_library(spif_${name} STATIC ${PROJECT_SOURCE_DIR}/src/spif.c)
+    add_library(spif_${name} STATIC ${CMAKE_CURRENT_SOURCE_DIR}/../src/spif.c)
     target_include_directories(spif_${name} PUBLIC
-        ${PROJECT_SOURCE_DIR}/src
-        ${SPIF_CONFIG_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src
+        ${CMAKE_CURRENT_SOURCE_DIR}/stub
         ${CMAKE_CURRENT_SOURCE_DIR}/fake)
     target_compile_definitions(spif_${name} PUBLIC ${ARGN})
     target_compile_features(spif_${name} PUBLIC c_std_11)
@@ -136,9 +152,9 @@ foreach(variant lfs lfs_threadsafe)
     target_include_directories(littlefs_${variant} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/littlefs)
     target_compile_definitions(littlefs_${variant} PUBLIC LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
 
-    add_executable(test_spif_${variant} test_spif_lfs.c ${PROJECT_SOURCE_DIR}/src/spif_lfs.c)
+    add_executable(test_spif_${variant} test_spif_lfs.c ${CMAKE_CURRENT_SOURCE_DIR}/../src/spif_lfs.c)
     target_include_directories(test_spif_${variant} PRIVATE
-        ${PROJECT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src
         ${CMAKE_CURRENT_SOURCE_DIR}/stub
         ${CMAKE_CURRENT_SOURCE_DIR}/fake)
     target_link_libraries(test_spif_${variant} PRIVATE littlefs_${variant} unity)

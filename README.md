@@ -135,18 +135,13 @@ If you keep this repository as a submodule rather than installing it:
 add_subdirectory(osal)     # spif needs it, and links it for you
 add_subdirectory(spif)
 target_link_libraries(${CMAKE_PROJECT_NAME} nimaltd::spif)
-
-# spif is a static library, so it does not inherit your application's include
-# paths and defines, and spif.h needs main.h and the HAL. A CubeMX project
-# keeps them on the stm32cubemx target.
-target_link_libraries(spif PRIVATE stm32cubemx)
 ```
 
-The first `target_link_libraries` has no `PRIVATE` on purpose. CubeMX links your application without one, and CMake refuses to mix the two forms on one target. The settings come from `spif/src/spif_config.h` and `osal/src/osal_config.h`.
+`target_link_libraries` has no `PRIVATE` on purpose. CubeMX links your application without one, and CMake refuses to mix the two forms on one target. The settings come from `spif/src/spif_config.h` and `osal/src/osal_config.h`.
 
 For LittleFS, add [littlefs](https://github.com/nimaltd/littlefs) the same way, with `add_subdirectory(littlefs)`, and set `SPIF_LITTLEFS` on before spif's line, with `set(SPIF_LITTLEFS ON)`, to build the port into spif.
 
-`libnima` avoids all of this: it writes an INTERFACE target instead, whose sources compile as part of your own target and inherit everything it has.
+The target is INTERFACE, the same kind `libnima` writes: the sources compile as part of your own target, so they find `main.h` and the HAL with your include paths and defines.
 
 ---
 
@@ -522,9 +517,9 @@ It configures, builds and runs the suite nine times, then tells you plainly whet
 If you prefer doing it by hand:
 
 ```bash
-cmake -S . -B build -DSPIF_BUILD_TESTS=ON
-cmake --build build
-ctest --test-dir build --output-on-failure
+cmake -S test -B test/build
+cmake --build test/build
+ctest --test-dir test/build --output-on-failure
 ```
 
 ---

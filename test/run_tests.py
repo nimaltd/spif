@@ -11,33 +11,19 @@ they control, so a 200 ms delay is tested instantly instead of waited out.
 
 Needs cmake and any C compiler. On Windows, "scoop install gcc" gets you one.
 
-This file is not specific to one library. It reads the <NAME>_BUILD_TESTS option
-out of the project's CMakeLists.txt, so it can be dropped into any of the
-NimaLTD repositories without editing it.
+This file is not specific to one library. Every NimaLTD repository keeps its
+tests as a CMake project of their own, in test/, so it can be dropped into any
+of them without editing it.
 """
 
 import argparse
-import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-BUILD = ROOT / "build"
-
-
-def find_test_option():
-    """Read the project's test option from CMakeLists.txt, so this file stays generic."""
-    cmakelists = ROOT / "CMakeLists.txt"
-
-    if not cmakelists.exists():
-        return None
-
-    text = cmakelists.read_text(encoding="utf-8")
-    match = re.search(r"option\s*\(\s*(\w+_BUILD_TESTS)", text)
-
-    return match.group(1) if match else None
+TEST = Path(__file__).resolve().parent
+BUILD = TEST / "build"
 
 
 def find_generator():
@@ -50,7 +36,7 @@ def run(step, command):
     # Flushed, or Python's buffered prints land after the subprocess output.
     print(f"\n>>> {step}", flush=True)
     print(f"    {' '.join(str(c) for c in command)}\n", flush=True)
-    return subprocess.run(command, cwd=ROOT).returncode
+    return subprocess.run(command, cwd=TEST).returncode
 
 
 def main():
@@ -62,16 +48,11 @@ def main():
         print("cmake was not found on PATH. Install it and try again.")
         return 2
 
-    option = find_test_option()
-    if option is None:
-        print("No <NAME>_BUILD_TESTS option found in CMakeLists.txt, so there is nothing to run.")
-        return 2
-
     if args.clean and BUILD.exists():
         print(f"removing {BUILD}")
         shutil.rmtree(BUILD)
 
-    configure = ["cmake", "-S", str(ROOT), "-B", str(BUILD), f"-D{option}=ON"]
+    configure = ["cmake", "-S", str(TEST), "-B", str(BUILD)]
     configure += find_generator()
 
     if run("Configure", configure) != 0:
