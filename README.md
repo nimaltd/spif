@@ -431,7 +431,7 @@ The mutex is per chip, not per bus. Two devices on one SPI bus used from two thr
 
 ### What is safe to call from an interrupt
 
-Nothing. A write or an erase waits for the chip for milliseconds or seconds, and with an RTOS every call takes a mutex. Hand the work to a task or to the main loop instead, for example with [seq](https://github.com/nimaltd/seq).
+Nothing. A write or an erase waits for the chip for milliseconds or seconds, and with an RTOS every call takes a mutex. Hand the work to a task or to the main loop instead, for example with [seq](https://github.com/nimaltd/sequencer).
 
 A common trap is USB mass storage: CubeMX's USB device library calls `STORAGE_Read_FS()` and `STORAGE_Write_FS()` in `usbd_storage_if.c` from the USB interrupt, so spif cannot be called there.
 
