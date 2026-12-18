@@ -47,9 +47,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   it. With `SPIF_MODE_NON_BLOCKING` each has a `_nb` form, `spif_read_nb()` to
   `spif_erase_chip_nb()`, that starts it as a job and returns at once. The new
   `spif_process()` moves the job on, a piece of a read, the next page of a
-  write or the next piece of an erase, and says whether it is done, for a
-  state machine. The new `spif_wait()` waits for the job to end, with an RTOS
-  sleeping through osal while the chip works, and returns how it ended. By
+  write or the next piece of an erase, for a state machine: `SPIF_ERR_BUSY`
+  while the job runs, then how it ended. By
   polling a job reads at most `SPIF_POLL_CHUNK` bytes, 4 KB as shipped, per
   call, so no call keeps the caller long; with DMA it moves by itself. Only
   the data goes by DMA: commands and status reads, a few bytes each, go by
@@ -105,8 +104,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   report a refused write or erase, and spif returns it then too.
 - `SPIF_MODE`, and with `SPIF_MODE_NON_BLOCKING` `spif_read_nb()`,
   `spif_write_nb()`, `spif_erase_sector_nb()`, `spif_erase_block32_nb()`,
-  `spif_erase_block_nb()`, `spif_erase_chip_nb()`, `spif_process()`,
-  `spif_wait()` and `SPIF_ERR_BUSY`, for jobs.
+  `spif_erase_block_nb()`, `spif_erase_chip_nb()`, `spif_process()` and
+  `SPIF_ERR_BUSY`, for jobs.
 - A real mutex per chip with an RTOS: CMSIS-RTOS v1 and v2 for FreeRTOS, and
   ThreadX, through osal.
 - Error values that say what went wrong: `SPIF_ERR_INVALID`, `SPIF_ERR_RANGE`,
@@ -166,7 +165,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   or have its own job moved on by the wrong thread and the mutex never given
   back.
 - A `_nb` call refused with `SPIF_ERR_BUSY` no longer changes what
-  `spif_wait()` reports: the job that runs, or has just ended, keeps its own
+  `spif_process()` reports: the job that runs, or has just ended, keeps its own
   result.
 
 ## [2.3.2]

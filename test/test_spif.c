@@ -104,8 +104,8 @@
 #define WAITS_FOR_EVER      (SPIF_TIMEOUT_SECTOR_MS == HAL_MAX_DELAY)
 
 /* Public calls that take a pointer, each tried with a NULL: with jobs,
-   spif_process() and spif_wait() as well. */
-#define NULL_CALLS          (USES_JOBS ? 15 : 13)
+   spif_process() as well. */
+#define NULL_CALLS          (USES_JOBS ? 14 : 13)
 
 /*
  * ****************************************************************************************************
@@ -273,6 +273,9 @@ static spif_err_t init_chip(uint8_t manufacturer, uint8_t capacity);
 static spif_err_t init_kind(chip_kind_t kind, uint8_t maker, uint8_t type, uint8_t capacity,
                             uint32_t size);
 static bool       job_running(void);
+#if USES_JOBS
+static spif_err_t finish_job(void);
+#endif
 static spif_err_t command_run(int command, uint32_t address, uint32_t len);
 static spif_err_t read_all(uint32_t address, uint8_t *data, size_t len);
 static spif_err_t write_all(uint32_t address, const uint8_t *data, size_t len);
@@ -1751,7 +1754,7 @@ void test_a_write_only_clears_bits(void)
 /**
  * @brief A write waits for each page before it sends the next.
  *
- * spif_wait() asks the chip, and sleeps through osal a millisecond at a time
+ * The write asks the chip, and sleeps through osal a millisecond at a time
  * between the questions.
  */
 void test_a_write_waits_for_each_page(void)
@@ -1770,35 +1773,22 @@ void test_a_write_waits_for_each_page(void)
 
 /*****************************************************************************************************/
 /**
- * @brief A call that waits, and spif_wait() after a _nb call, sleep between steps with an RTOS only.
+ * @brief A call that waits sleeps between steps with an RTOS only.
  *
  * Without an RTOS nothing else could run meanwhile, so a sleep would only make
  * the job end later.
  */
 void test_the_wait_sleeps_only_with_an_rtos(void)
 {
-    int with_call = 0;
-
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
     sleeps = 0;
 
-    /* The call that waits. */
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_write(&flash, 0U, pattern, 1024U));
-    with_call = sleeps;
-
-    /* A job started with _nb, and waited for. */
-    sleeps = 0;
-#if USES_JOBS
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_write_nb(&flash, 1024U, pattern, 1024U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_wait(&flash));
-#endif
 
 #if (OSAL_RTOS == OSAL_RTOS_NONE)
-    TEST_ASSERT_EQUAL_INT_MESSAGE(0, with_call, "spif_write() slept with no RTOS");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "spif_wait() slept with no RTOS");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "spif_write() slept with no RTOS");
 #else
-    TEST_ASSERT_TRUE_MESSAGE(with_call > 0, "spif_write() never slept for the other threads");
-    TEST_ASSERT_TRUE_MESSAGE(!USES_JOBS || (sleeps > 0), "spif_wait() never slept for the other threads");
+    TEST_ASSERT_TRUE_MESSAGE(sleeps > 0, "spif_write() never slept for the other threads");
 #endif
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, chip.faults, chip.fault);
 }
@@ -2075,8 +2065,8 @@ void test_hal_max_delay_outlasts_the_tick(void)
     for (i = 0U; i < 5U; i++)
     {
         TEST_ASSERT_EQUAL_HEX32(HAL_MAX_DELAY - 2U + i, HAL_GetTick() - flash.job_start);
-        TEST_ASSERT_TRUE_MESSAGE(spif_process(&flash),
-                                 "timed out, where HAL_MAX_DELAY waits for ever");
+        TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_BUSY, spif_process(&flash),
+                                      "timed out, where HAL_MAX_DELAY waits for ever");
         osal_delay_ms(1U);
     }
 
@@ -2084,7 +2074,7 @@ void test_hal_max_delay_outlasts_the_tick(void)
     chip.never_ready = false;
     memset(chip.busy_until_us, 0, sizeof(chip.busy_until_us));
 
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_wait(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, finish_job());
 }
 #endif
 
@@ -2101,7 +2091,7 @@ void test_hal_max_delay_per_mb_is_not_multiplied(void)
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_erase_chip_nb(&flash));
     TEST_ASSERT_EQUAL_HEX32(HAL_MAX_DELAY, flash.job_timeout);
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_wait(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, finish_job());
 }
 #endif
 #endif /* WAITS_FOR_EVER */
@@ -2127,14 +2117,13 @@ void test_the_hal_gets_the_transfer_time(void)
 #if USES_JOBS
 /*****************************************************************************************************/
 /**
- * @brief With nothing running, spif_process() says no, and spif_wait() returns at once.
+ * @brief With nothing running, spif_process() says how the last job ended, at once.
  */
 void test_nothing_started_is_not_running(void)
 {
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
 
-    TEST_ASSERT_FALSE(spif_process(&flash));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_wait(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_process(&flash));
     TEST_ASSERT_EQUAL_INT(0, sleeps);
     TEST_ASSERT_EQUAL_INT(0, chip.transfers);
 }
@@ -2156,20 +2145,19 @@ void test_an_erase_returns_at_once(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_erase_chip_nb(&flash));
     TEST_ASSERT_TRUE_MESSAGE((now_us - start) < 1000U, "the call waited for the erase");
     TEST_ASSERT_EQUAL_INT(0, sleeps);
-    TEST_ASSERT_TRUE(spif_process(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_process(&flash));
     TEST_ASSERT_EQUAL_INT_MESSAGE(1, mutex_held, "gave the mutex back while erasing");
 
     /* The caller's state machine does something else for a while. */
     now_us += CHIP_US / 2U;
-    TEST_ASSERT_TRUE(spif_process(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_process(&flash));
     now_us += CHIP_US;
-    TEST_ASSERT_FALSE(spif_process(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_process(&flash));
     TEST_ASSERT_EQUAL_HEX8(0xFFU, chip_mem[0]);
 
-    /* Ended: spif_wait() says how, at once. */
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_wait(&flash));
-    TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps,
-                                  "spif_process() or spif_wait() slept on an ended job");
+    /* Ended: asked again, it says the same, at once. */
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_process(&flash));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "spif_process() slept on an ended job");
 }
 #endif
 
@@ -2188,14 +2176,14 @@ void test_a_write_returns_after_its_first_page(void)
        its way, and stored once spif_process() lets the chip go. */
     TEST_ASSERT_EQUAL_INT(USES_DMA ? 0 : 1, chip.programs);
 
-    while (spif_process(&flash))
+    while (spif_process(&flash) == SPIF_ERR_BUSY)
     {
         now_us += 100U;
     }
 
     TEST_ASSERT_EQUAL_INT(3, chip.programs);
     TEST_ASSERT_EQUAL_MEMORY(pattern, chip_mem, 768U);
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_wait(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_process(&flash));
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "spif_process() slept");
 }
 #endif
@@ -2227,7 +2215,7 @@ void test_a_call_while_a_job_runs_is_refused(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_unique_id(&flash, id));
     TEST_ASSERT_EQUAL_INT(transfers, chip.transfers);
 
-    TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_NONE, spif_wait(&flash),
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_NONE, finish_job(),
                                   "a refused call took over the result of the job");
     TEST_ASSERT_EQUAL_INT(1, chip.erases);
 }
@@ -2236,9 +2224,9 @@ void test_a_call_while_a_job_runs_is_refused(void)
 #if USES_JOBS
 /*****************************************************************************************************/
 /**
- * @brief spif_wait() reports a call refused at once too, so simple code needs only it.
+ * @brief spif_process() reports a call refused at once too, so simple code needs only it.
  */
-void test_wait_reports_a_refused_call(void)
+void test_process_reports_a_refused_call(void)
 {
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
 
@@ -2246,15 +2234,15 @@ void test_wait_reports_a_refused_call(void)
        be left over from the call before. */
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, read_all(0U, readback, 4U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_write_nb(&flash, flash.size, pattern, 1U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_wait(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_process(&flash));
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, read_all(0U, readback, 4U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_erase_sector_nb(&flash, 4096U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_wait(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_process(&flash));
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, write_all(0U, pattern, 4U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_read_nb(&flash, flash.size, readback, 1U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_wait(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_process(&flash));
     TEST_ASSERT_EQUAL_INT(0, chip.erases);
 }
 #endif
@@ -2314,7 +2302,7 @@ void test_a_call_that_waits_leaves_a_running_job_alone(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(transfers, chip.transfers, "waited on the other job");
     TEST_ASSERT_EQUAL_INT(0, sleeps);
 
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_wait(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, finish_job());
     TEST_ASSERT_EQUAL_INT(1, chip.erases);
 }
 #endif
@@ -2343,9 +2331,9 @@ void test_a_call_that_waits_reports_a_refused_call(void)
  * @brief Every command, on every kind of chip, does what it should, and as a job behaves as one.
  *
  * With jobs, each write and erase, and with DMA each read, returns at once
- * without sleeping. spif_process() then says true, holds the chip for the
- * job, and refuses other calls, until the chip has done it. Then it says
- * false, and spif_wait() returns the result at once. A read by polling is
+ * without sleeping. spif_process() then says SPIF_ERR_BUSY, holds the chip
+ * for the job, and refuses other calls, until the chip has done it. Then it
+ * says how the job ended, and says it again when asked again. A read by polling is
  * done when it returns. Either way the chip is free afterwards, and holds
  * what it should.
  */
@@ -2460,7 +2448,7 @@ void test_every_command_on_every_chip(void)
                 TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_INVALID, err, chips[i].name);
                 TEST_ASSERT_EQUAL_INT(0, chip.transfers);
 #if USES_JOBS
-                TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, spif_wait(&flash));
+                TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, spif_process(&flash));
 #endif
                 continue;
             }
@@ -2474,7 +2462,7 @@ void test_every_command_on_every_chip(void)
             {
                 /* A job: back at once, running, holding the chip, refusing others. */
                 TEST_ASSERT_TRUE_MESSAGE((now_us - start) < 1000U, "the call waited for its job");
-                TEST_ASSERT_TRUE_MESSAGE(spif_process(&flash), chips[i].name);
+                TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_BUSY, spif_process(&flash), chips[i].name);
                 TEST_ASSERT_EQUAL_INT(1, mutex_held);
 
                 transfers = chip.transfers;
@@ -2487,7 +2475,7 @@ void test_every_command_on_every_chip(void)
                 /* The caller does other work, asking now and then. */
                 rounds = 0;
 
-                while (spif_process(&flash) && (rounds < 100000000L))
+                while ((spif_process(&flash) == SPIF_ERR_BUSY) && (rounds < 100000000L))
                 {
                     now_us += 500U;
                     rounds++;
@@ -2496,9 +2484,8 @@ void test_every_command_on_every_chip(void)
                 TEST_ASSERT_FALSE_MESSAGE(chip_busy(), chips[i].name);
             }
 
-            TEST_ASSERT_FALSE(spif_process(&flash));
-            TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_NONE, spif_wait(&flash), chips[i].name);
-            TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "spif_process() or spif_wait() slept");
+            TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_NONE, spif_process(&flash), chips[i].name);
+            TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "spif_process() slept");
 #else
             (void)start;
             (void)transfers;
@@ -2541,8 +2528,7 @@ void test_every_command_on_every_chip(void)
  * @brief A state machine runs every command, one after another, and never waits.
  *
  * As a user's main loop would: start a job, go on with other work, and ask
- * spif_process() each time round. Only once it says false does spif_wait()
- * fetch the result, which it then returns at once.
+ * spif_process() each time round, until it no longer says SPIF_ERR_BUSY.
  */
 void test_a_state_machine_runs_every_command(void)
 {
@@ -2567,14 +2553,15 @@ void test_a_state_machine_runs_every_command(void)
         /* The rest of the main loop. */
         now_us += 200U;
 
-        if (running && spif_process(&flash))
+        err = running ? spif_process(&flash) : SPIF_ERR_NONE;
+
+        if (running && (err == SPIF_ERR_BUSY))
         {
             other++;
         }
         else if (running)
         {
             running = false;
-            err     = spif_wait(&flash);
             TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_NONE, err, "a step failed");
             step++;
         }
@@ -2657,11 +2644,11 @@ void test_a_dma_read_returns_at_once(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read_nb(&flash, 7U, readback, 4096U));
     TEST_ASSERT_TRUE_MESSAGE(chip.cs_low, "let the chip go while the read was running");
     TEST_ASSERT_EQUAL_INT_MESSAGE(1, mutex_held, "gave the mutex back while the read was running");
-    TEST_ASSERT_TRUE(spif_process(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_process(&flash));
 
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_wait(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, finish_job());
     TEST_ASSERT_EQUAL_MEMORY(pattern, readback, 4096U);
-    TEST_ASSERT_FALSE(spif_process(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_process(&flash));
 }
 #endif
 
@@ -2679,12 +2666,12 @@ void test_a_dma_write_goes_a_page_at_a_time(void)
 
     /* The first page out, then being stored. */
     now_us += 200U;
-    TEST_ASSERT_TRUE(spif_process(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_process(&flash));
     TEST_ASSERT_FALSE_MESSAGE(chip.cs_low, "kept the chip selected while it stored the page");
-    TEST_ASSERT_TRUE(spif_process(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_process(&flash));
     TEST_ASSERT_EQUAL_INT_MESSAGE(1, chip.dma_transfers, "sent a page before the last was stored");
 
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_wait(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, finish_job());
     TEST_ASSERT_EQUAL_INT(2, chip.dma_transfers);
     TEST_ASSERT_EQUAL_MEMORY(pattern, &chip_mem[0x80U], 384U);
 }
@@ -2756,7 +2743,7 @@ void test_a_polling_read_goes_a_piece_at_a_time(void)
                                   "the mutex does not follow the read");
 
     /* The caller's state machine does other work between its questions. */
-    while (spif_process(&flash))
+    while (spif_process(&flash) == SPIF_ERR_BUSY)
     {
         now_us += 100U;
     }
@@ -2765,9 +2752,9 @@ void test_a_polling_read_goes_a_piece_at_a_time(void)
     TEST_ASSERT_TRUE_MESSAGE(chip.largest_transfer <= SPIF_POLL_CHUNK, "a piece was too big");
     TEST_ASSERT_EQUAL_MEMORY(pattern, readback, 10000U);
     TEST_ASSERT_EQUAL_INT(0, mutex_held);
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_wait(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_process(&flash));
 
-    /* spif_wait() reads one piece after the other, with no sleep between. */
+    /* A read that waits reads one piece after the other, with no sleep between. */
     memset(readback, 0, 10000U);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, read_all(7U, readback, 10000U));
     TEST_ASSERT_EQUAL_MEMORY(pattern, readback, 10000U);
@@ -2776,7 +2763,7 @@ void test_a_polling_read_goes_a_piece_at_a_time(void)
     /* A read that fits in one piece is done when the call returns. */
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read_nb(&flash, 0U, readback, 16U));
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, mutex_held, "kept the mutex after a read in one piece");
-    TEST_ASSERT_FALSE(spif_process(&flash));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_process(&flash));
 }
 #endif
 
@@ -3085,7 +3072,7 @@ int main(void)
     RUN_TEST(test_an_erase_returns_at_once);
     RUN_TEST(test_a_write_returns_after_its_first_page);
     RUN_TEST(test_a_call_while_a_job_runs_is_refused);
-    RUN_TEST(test_wait_reports_a_refused_call);
+    RUN_TEST(test_process_reports_a_refused_call);
     RUN_TEST(test_a_call_that_waits_leaves_a_running_job_alone);
     RUN_TEST(test_a_state_machine_runs_every_command);
 #endif
@@ -4008,11 +3995,32 @@ static spif_err_t init_kind(chip_kind_t kind, uint8_t maker, uint8_t type, uint8
 static bool job_running(void)
 {
 #if USES_JOBS
-    return spif_process(&flash);
+    return (spif_process(&flash) == SPIF_ERR_BUSY);
 #else
     return false;
 #endif
 }
+
+#if USES_JOBS
+/*****************************************************************************************************/
+/**
+ * @brief What simple code writes after a _nb call: ask until the job has ended.
+ *
+ * @return How it ended.
+ */
+static spif_err_t finish_job(void)
+{
+    spif_err_t err = spif_process(&flash);
+
+    while (err == SPIF_ERR_BUSY)
+    {
+        osal_pause();
+        err = spif_process(&flash);
+    }
+
+    return err;
+}
+#endif
 
 /*****************************************************************************************************/
 /**
@@ -4242,10 +4250,6 @@ static bool assert_stops(int which)
 #if USES_JOBS
             case 13:
                 (void)spif_process(NULL);
-                break;
-
-            case 14:
-                (void)spif_wait(NULL);
                 break;
 #endif
 

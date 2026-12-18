@@ -250,7 +250,7 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
         handle->cs_pin  = cs_pin;
 
 #if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
-        /* No job runs, and spif_wait() has nothing to report. */
+        /* No job runs, and spif_process() has nothing to report. */
         handle->job_state  = SPIF_JOB_IDLE;
         handle->job_result = SPIF_ERR_NONE;
 #endif
@@ -501,8 +501,8 @@ spif_err_t spif_write(spif_t *handle, uint32_t address, const uint8_t *data, siz
 /**
  * @brief Read len bytes starting at address, and return once they are in. Not from an interrupt.
  *
- * spif_read_nb() and spif_wait() in one call, for code with nothing else to
- * do meanwhile.
+ * spif_read_nb(), then spif_process() until the job has ended, in one call,
+ * for code with nothing else to do meanwhile.
  *
  * @param[in,out] handle   Handle from spif_init().
  * @param[in]     address  First byte to read.
@@ -540,8 +540,8 @@ spif_err_t spif_read(spif_t *handle, uint32_t address, uint8_t *data, size_t len
 /**
  * @brief Write len bytes at address, into flash erased beforehand, and return once stored.
  *
- * spif_write_nb() and spif_wait() in one call, for code with nothing else to
- * do meanwhile. Not from an interrupt.
+ * spif_write_nb(), then spif_process() until the job has ended, in one call,
+ * for code with nothing else to do meanwhile. Not from an interrupt.
  *
  * @param[in,out] handle   Handle from spif_init().
  * @param[in]     address  First byte to write.
@@ -718,8 +718,8 @@ spif_err_t spif_unique_id(spif_t *handle, uint8_t *id)
  *
  * A job: by polling it reads the first piece, up to SPIF_POLL_CHUNK bytes, and
  * spif_process() reads each of the others, so no call keeps the caller long.
- * With DMA it returns once the read has started. spif_process() or spif_wait()
- * says when the last is in. Until then the buffer must stay where it is.
+ * With DMA it returns once the read has started. spif_process() says when the
+ * last is in. Until then the buffer must stay where it is.
  *
  * @param[in,out] handle   Handle from spif_init().
  * @param[in]     address  First byte to read.
@@ -782,8 +782,8 @@ spif_err_t spif_read_nb(spif_t *handle, uint32_t address, uint8_t *data, size_t 
         }
     }
 
-    /* What spif_wait() reports. A job started here, or one still running,
-       puts its own result over this when it ends. A call refused as busy
+    /* What spif_process() reports. A job started here, or one still
+       running, puts its own result over this when it ends. A call refused as busy
        leaves it alone: that job, and its result, are another call's. */
     if (err != SPIF_ERR_BUSY)
     {
@@ -799,8 +799,8 @@ spif_err_t spif_read_nb(spif_t *handle, uint32_t address, uint8_t *data, size_t 
  *
  * A job: it returns once the first page has started, and spif_process() sends
  * each of the others once the chip has stored the one before. spif_process()
- * or spif_wait() says when the last is stored. Until then the buffer must stay
- * as it is. Not from an interrupt.
+ * says when the last is stored. Until then the buffer must stay as it is. Not
+ * from an interrupt.
  *
  * @param[in,out] handle   Handle from spif_init().
  * @param[in]     address  First byte to write.
@@ -841,8 +841,8 @@ spif_err_t spif_write_nb(spif_t *handle, uint32_t address, const uint8_t *data, 
         }
     }
 
-    /* What spif_wait() reports. A job started here, or one still running,
-       puts its own result over this when it ends. A call refused as busy
+    /* What spif_process() reports. A job started here, or one still
+       running, puts its own result over this when it ends. A call refused as busy
        leaves it alone: that job, and its result, are another call's. */
     if (err != SPIF_ERR_BUSY)
     {
@@ -856,8 +856,7 @@ spif_err_t spif_write_nb(spif_t *handle, uint32_t address, const uint8_t *data, 
 /**
  * @brief Start erasing one sector, the smallest part the chip erases, and return at once.
  *
- * A job: spif_process() or spif_wait() says when it has finished. Not from an
- * interrupt.
+ * A job: spif_process() says when it has finished. Not from an interrupt.
  *
  * @param[in,out] handle  Handle from spif_init().
  * @param[in]     sector  Sector number, SPIF_ADDRESS_TO_SECTOR() of an address in it.
@@ -921,19 +920,19 @@ spif_err_t spif_erase_chip_nb(spif_t *handle)
 
 /*****************************************************************************************************/
 /**
- * @brief Move the running job one step, and say whether it still runs. Not from an interrupt.
+ * @brief Move the running job one step, and say how it goes. Not from an interrupt.
  *
  * A job is a read, a write or an erase. Each call moves it one step: it reads
  * the next piece by polling, or asks the chip, or the HAL with DMA, whether
  * the piece under way has finished, and if it has, starts the next page or
  * the next part of an erase. Call it from the thread that started the job,
- * which holds the mutex until the job ends. Once it returns false,
- * spif_wait() says how the job ended.
+ * which holds the mutex until the job ends.
  *
  * @param[in,out] handle  Handle from spif_init().
- * @return true while the job runs, false once it has ended or when none runs.
+ * @return SPIF_ERR_BUSY while the job runs, then how it ended: SPIF_ERR_NONE when it worked.
+ *         Asked again, it says the same until the next job.
  */
-bool spif_process(spif_t *handle)
+spif_err_t spif_process(spif_t *handle)
 {
     spif_err_t err = SPIF_ERR_NONE;
 
@@ -964,53 +963,13 @@ bool spif_process(spif_t *handle)
     }
 
     /* Ended, well or not: the chip and the mutex are given back, and how it
-       ended is kept for spif_wait(). */
+       ended is kept for the next question. */
     if ((err != SPIF_ERR_BUSY) && (handle->job_state != SPIF_JOB_IDLE))
     {
         spif_job_end(handle, err);
     }
 
-    return (err == SPIF_ERR_BUSY);
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Wait until the running job has ended, and say how it ended. Not from an interrupt.
- *
- * Asks first, so after spif_process() has returned false, or after a call that
- * finished or was refused at once, it returns straight away. While the chip or
- * the DMA has the job it pauses between steps through osal: with an RTOS a
- * tick's sleep, so every other thread runs, and without one none, so the next
- * step comes at once. Between the pieces of a read by polling it only yields,
- * which gives the threads of the same priority a turn without slowing the
- * read. Call it from the thread that started the job.
- *
- * @param[in,out] handle  Handle from spif_init().
- * @return How the last read, write or erase ended: SPIF_ERR_NONE when it worked.
- */
-spif_err_t spif_wait(spif_t *handle)
-{
-    assert_param(handle != NULL);
-
-    while (spif_process(handle))
-    {
-#if (SPIF_TRANSFER == SPIF_TRANSFER_POLLING)
-        /* A read by polling moves a piece with every step and waits for
-           nothing, so a pause would only slow it down. A yield gives the
-           threads of the same priority a turn between pieces instead. */
-        if (handle->job_state == SPIF_JOB_READ)
-        {
-            osal_yield();
-        }
-        else
-#endif
-        {
-            /* The chip or the DMA has the job. */
-            osal_pause();
-        }
-    }
-
-    return handle->job_result;
+    return (err == SPIF_ERR_BUSY) ? SPIF_ERR_BUSY : handle->job_result;
 }
 
 #endif /* SPIF_MODE == SPIF_MODE_NON_BLOCKING */
@@ -1216,8 +1175,8 @@ static spif_err_t spif_erase_job(spif_t *handle, uint8_t command, uint32_t numbe
         }
     }
 
-    /* What spif_wait() reports. A job started here, or one still running,
-       puts its own result over this when it ends. A call refused as busy
+    /* What spif_process() reports. A job started here, or one still
+       running, puts its own result over this when it ends. A call refused as busy
        leaves it alone: that job, and its result, are another call's. */
     if (err != SPIF_ERR_BUSY)
     {
@@ -1469,10 +1428,6 @@ static void spif_job_end(spif_t *handle, spif_err_t err)
 /**
  * @brief Wait for the job a call has just started, or pass on why it did not start.
  *
- * Only a call that started a job has one to wait for. One refused because a
- * job was already running started nothing, and waiting would finish that job
- * and report how it ended, as if it were this one.
- *
  * @param[in,out] handle  Handle from spif_init().
  * @param[in]     err     What the call that starts the job returned.
  * @return How the job ended, or err when none started.
@@ -1481,9 +1436,33 @@ static spif_err_t spif_wait_started(spif_t *handle, spif_err_t err)
 {
     spif_err_t result = err;
 
+    /* Only a call that started a job has one to wait for. One refused because
+       a job was already running started nothing, and waiting would finish that
+       job and report how it ended, as if it were this one. */
     if (result == SPIF_ERR_NONE)
     {
-        result = spif_wait(handle);
+        result = spif_process(handle);
+
+        while (result == SPIF_ERR_BUSY)
+        {
+#if (SPIF_TRANSFER == SPIF_TRANSFER_POLLING)
+            /* A read by polling moves a piece with every step and waits for
+               nothing, so a pause would only slow it down. A yield gives the
+               threads of the same priority a turn between pieces instead. */
+            if (handle->job_state == SPIF_JOB_READ)
+            {
+                osal_yield();
+            }
+            else
+#endif
+            {
+                /* The chip or the DMA has the job. With an RTOS a tick's
+                   sleep, so every other thread runs, and without one none. */
+                osal_pause();
+            }
+
+            result = spif_process(handle);
+        }
     }
 
     return result;

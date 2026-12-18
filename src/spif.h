@@ -190,7 +190,7 @@ typedef enum
     SPIF_ERR_MUTEX     = 5, /**< The RTOS could not create or take the mutex.                */
     SPIF_ERR_CHIP      = 6, /**< No chip answered, or one this driver does not know.         */
     SPIF_ERR_PROTECTED = 7, /**< Write protected: the chip will not change some or all of it. */
-    SPIF_ERR_BUSY      = 8, /**< A _nb job still runs: see spif_process().                   */
+    SPIF_ERR_BUSY      = 8, /**< A job still runs: ask spif_process() again.                 */
 
 } spif_err_t;
 
@@ -222,7 +222,7 @@ typedef struct
     uint32_t          job_unit;          /**< Bytes one erase of an erase job clears.       */
     uint32_t          job_start;         /**< HAL_GetTick() when it started.                */
     uint32_t          job_timeout;       /**< Time it may take.                             */
-    spif_err_t        job_result;        /**< How the last job ended, for spif_wait().      */
+    spif_err_t        job_result;        /**< How the last job ended, for spif_process().   */
     uint8_t           job_state;         /**< What the job is doing.                        */
     uint8_t           job_command;       /**< The command an erase job sends.               */
 #endif
@@ -325,15 +325,9 @@ spif_err_t spif_erase_chip_nb(spif_t *handle);
 
 /*****************************************************************************************************/
 /**
- * @brief Move the running job one step, and say whether it still runs. Returns at once.
+ * @brief Move the job one step: SPIF_ERR_BUSY while it runs, then how it ended. Returns at once.
  */
-bool spif_process(spif_t *handle);
-
-/*****************************************************************************************************/
-/**
- * @brief Wait until the running job has ended, and say how it ended.
- */
-spif_err_t spif_wait(spif_t *handle);
+spif_err_t spif_process(spif_t *handle);
 
 #endif /* SPIF_MODE == SPIF_MODE_NON_BLOCKING */
 

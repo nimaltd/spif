@@ -158,7 +158,7 @@ spif's settings are in `spif_config.h`, between its `USER CODE` lines.
 | Value | What you call |
 |---|---|
 | `SPIF_MODE_BLOCKING` | `spif_read()`, `spif_write()` and the erases, which return once done. The default |
-| `SPIF_MODE_NON_BLOCKING` | Their `_nb` forms, which start a job and return at once, then `spif_process()` or `spif_wait()`, as [below](#jobs-spif_mode_non_blocking). The calls that wait are there too |
+| `SPIF_MODE_NON_BLOCKING` | Their `_nb` forms, which start a job and return at once, then `spif_process()`, as [below](#jobs-spif_mode_non_blocking). The calls that wait are there too |
 
 Pick blocking unless your code has something else to do while the chip works. A sector erase takes tens of milliseconds and a whole 16 MB chip up to 200 s, and `spif_erase_chip()` returns only then. With an RTOS your other threads run meanwhile, and blocking is all you need. Without one, a main loop that must keep running wants `spif_erase_chip_nb()`, which returns at once.
 
@@ -280,29 +280,34 @@ To change a few bytes and keep the rest of a sector, read the sector into RAM, c
 
 `spif_erase_sector()` returns once the sector is erased, tens of milliseconds as a rule, and `spif_erase_chip()` once the whole chip is, which takes up to 200 s on a 16 MB chip. With an RTOS your other threads run meanwhile. Without one your code does nothing else for those 200 s, and that is what `SPIF_MODE_NON_BLOCKING` and its `_nb` calls are for.
 
-`spif_read_nb()`, `spif_write_nb()`, `spif_erase_sector_nb()`, `spif_erase_block32_nb()`, `spif_erase_block_nb()` and `spif_erase_chip_nb()` start a job: the call starts it and returns at once. The chip erases or stores a page by itself, so the CPU is yours meanwhile. A read by polling moves one piece of `SPIF_POLL_CHUNK` bytes per call; with DMA it moves by itself. Two calls follow a job:
+`spif_read_nb()`, `spif_write_nb()`, `spif_erase_sector_nb()`, `spif_erase_block32_nb()`, `spif_erase_block_nb()` and `spif_erase_chip_nb()` start a job: the call starts it and returns at once. The chip erases or stores a page by itself, so the CPU is yours meanwhile. A read by polling moves one piece of `SPIF_POLL_CHUNK` bytes per call; with DMA it moves by itself. Then:
 
-- `spif_process()` moves the job one step and returns: `true` while it runs. A write goes a page at a time, and an erase in pieces on some chips, so each call sends the next page or piece once the chip has finished the one before. A read by polling reads its next piece. Call it from a state machine or the main loop.
-- `spif_wait()` calls `spif_process()` until the job has ended, and returns how it ended. With an RTOS it sleeps a millisecond at a time through osal while the chip or the DMA has the job, so other threads run. Without one nothing else could run meanwhile, so it takes the next step at once and the job ends as soon as it can. The pieces of a read by polling it reads one after the other either way. Called once `spif_process()` has said `false`, it returns at once.
+- `spif_process()` moves the job one step and returns `SPIF_ERR_BUSY` while it runs, then how it ended, `SPIF_ERR_NONE` when it worked. Asked again, it says the same until the next job. A write goes a page at a time, and an erase in pieces on some chips, so each call sends the next page or piece once the chip has finished the one before. A read by polling reads its next piece. Call it from a state machine or the main loop.
 
 ```c
 /* In a state machine: start the erase, and come back to it. */
 case STATE_ERASE:
-    spif_erase_chip_nb(&flash);
-    state = STATE_ERASING;
+    if (spif_erase_chip_nb(&flash) != SPIF_ERR_BUSY)
+    {
+        state = STATE_ERASING;
+    }
     break;
 
 case STATE_ERASING:
-    if (!spif_process(&flash))
+    err = spif_process(&flash);
+
+    if (err != SPIF_ERR_BUSY)
     {
-        state = (spif_wait(&flash) == SPIF_ERR_NONE) ? STATE_WRITE : STATE_FAILED;
+        state = (err == SPIF_ERR_NONE) ? STATE_WRITE : STATE_FAILED;
     }
     break;
 ```
 
-The next page of a write, and the next piece of an erase or of a read by polling, goes only when `spif_process()` or `spif_wait()` asks. So a state machine that comes back every 10 ms writes one page every 10 ms: 4 KB, 16 pages, then takes 160 ms instead of about 8. Come back every millisecond, or less, and a job runs as fast as the chip allows.
+The next page of a write, and the next piece of an erase or of a read by polling, goes only when `spif_process()` asks. So a state machine that comes back every 10 ms writes one page every 10 ms: 4 KB, 16 pages, then takes 160 ms instead of about 8. Come back every millisecond, or less, and a job runs as fast as the chip allows.
 
-`spif_wait()` also reports a `_nb` call that was refused at once, past the end of the chip for one. Until a job has ended, its buffer must stay where it is and unchanged, and any other spif call on that chip returns `SPIF_ERR_BUSY`, the calls that wait included. Each step of a job keeps to its own time from `spif_config.h`, and a step that takes longer ends the job with `SPIF_ERR_TIMEOUT`.
+`SPIF_ERR_BUSY` from a `_nb` call has to be looked at there and then, as above. It means another job still runs on that chip, and nothing of yours was started. `spif_process()` would tell you how that other job ended, and the chip would not be erased. So stay where you are and try again.
+
+Any other error can wait: `spif_process()` also reports a `_nb` call that was refused at once, past the end of the chip for one. Until a job has ended, its buffer must stay where it is and unchanged, and any other spif call on that chip returns `SPIF_ERR_BUSY`, the calls that wait included. Each step of a job keeps to its own time from `spif_config.h`, and a step that takes longer ends the job with `SPIF_ERR_TIMEOUT`.
 
 ### DMA
 
@@ -379,7 +384,7 @@ lfs_file_close(&lfs, &file);
 
 The file is stored when `lfs_file_close()` returns. Cut the power before that, and the old count is still there, never a half written one.
 
-The whole chip is the file system, one block a sector. Each step waits until the chip has done it, by polling or by DMA alike. A step spif refuses, because a job you started with a `_nb` call is still running, fails rather than being skipped, so finish your own jobs with `spif_wait()` before using the file system.
+The whole chip is the file system, one block a sector. Each step waits until the chip has done it, by polling or by DMA alike. A step spif refuses, because a job you started with a `_nb` call is still running, fails rather than being skipped, so finish your own jobs, until `spif_process()` no longer says `SPIF_ERR_BUSY`, before using the file system.
 
 **What it costs.** littlefs is 13.8 KB of flash on a Cortex-M4 at `-Os`, with its messages and asserts off as `lfs_defines.h` ships it, and the port 283 bytes. In RAM, `spif_lfs_t` is 616 bytes, most of it littlefs's two caches, `lfs_t` 128, and each open file 84 plus a 256 byte cache, which `lfs_file_open()` takes from the heap. Give it one with `lfs_file_opencfg()` instead to keep littlefs off the heap.
 
@@ -408,7 +413,7 @@ A Micron or a Spansion FL-S reports a refused write or erase, and spif returns `
 
 ### With an RTOS
 
-Set `OSAL_RTOS` in your `osal_config.h` and each chip gets its own mutex, created by `spif_init()`. A call that finds another thread using the chip waits for it, up to `SPIF_TIMEOUT_MUTEX_MS`. Blocking, that is every call: two threads that use the same chip simply take turns. While a write or an erase waits for the chip, or a transfer for the DMA, the calls that wait and `spif_wait()` sleep a tick at a time through `osal_pause()`, and your other threads run. Between the pieces of a read by polling they only yield, through `osal_yield()`: the threads of the same priority get a turn, and the read is not slowed.
+Set `OSAL_RTOS` in your `osal_config.h` and each chip gets its own mutex, created by `spif_init()`. A call that finds another thread using the chip waits for it, up to `SPIF_TIMEOUT_MUTEX_MS`. Blocking, that is every call: two threads that use the same chip simply take turns. While a write or an erase waits for the chip, or a transfer for the DMA, the calls that wait sleep a tick at a time through `osal_pause()`, and your other threads run. Between the pieces of a read by polling they only yield, through `osal_yield()`: the threads of the same priority get a turn, and the read is not slowed.
 
 Start the RTOS first. With one set, call every spif function from a thread, `spif_init()` included, and never from `main()` before the kernel starts: the mutex and the sleeps need a running RTOS.
 
@@ -425,7 +430,7 @@ void StartDefaultTask(void *argument)
 }
 ```
 
-With `SPIF_MODE_NON_BLOCKING`, a job holds the mutex from the call that starts it until `spif_process()` or `spif_wait()` sees it end, so call those from the thread that started it. A call from another thread while a job runs gets `SPIF_ERR_BUSY` at once, rather than waiting, so that thread can try again later. Keep the `_nb` calls of one chip, with their `spif_process()` and `spif_wait()`, to one thread, and let no other thread use that chip: `spif_wait()` reports the chip's last job, whoever started it. The calls that wait, without `_nb`, are safe from any number of threads. `spif_wait()` sleeps between its questions; a loop of your own around `spif_process()` should too, `osDelay(1)` for one, rather than spin.
+With `SPIF_MODE_NON_BLOCKING`, a job holds the mutex from the call that starts it until `spif_process()` sees it end, so call that from the thread that started it. A call from another thread while a job runs gets `SPIF_ERR_BUSY` at once, rather than waiting, so that thread can try again later. Keep the `_nb` calls of one chip, with their `spif_process()`, to one thread, and let no other thread use that chip: `spif_process()` reports the chip's last job, whoever started it. The calls that wait, without `_nb`, are safe from any number of threads. A loop of your own around `spif_process()` should sleep between its questions, `osDelay(1)` for one, rather than spin.
 
 The mutex is per chip, not per bus. Two devices on one SPI bus used from two threads at once would collide. Usually the HAL refuses the second transfer, which comes back as `SPIF_ERR_SPI`, but that is luck rather than safety. Use both from one thread, or guard the bus with a mutex of your own.
 
@@ -460,8 +465,7 @@ With `SPIF_MODE_NON_BLOCKING`, eight more:
 | `spif_err_t spif_erase_block32_nb(spif_t *handle, uint32_t block32)` | Start erasing 32 KB block number `block32`, as a job |
 | `spif_err_t spif_erase_block_nb(spif_t *handle, uint32_t block)` | Start erasing 64 KB block number `block`, as a job |
 | `spif_err_t spif_erase_chip_nb(spif_t *handle)` | Start erasing the whole chip, as a job |
-| `bool spif_process(spif_t *handle)` | Move the job one step, and return at once: `true` while it runs |
-| `spif_err_t spif_wait(spif_t *handle)` | Wait until the job has ended, and return how it ended |
+| `spif_err_t spif_process(spif_t *handle)` | Move the job one step, and return at once: `SPIF_ERR_BUSY` while it runs, then how it ended |
 
 With the littlefs option, `spif_lfs.h` adds one more:
 

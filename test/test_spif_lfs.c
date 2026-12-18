@@ -17,7 +17,7 @@
  * @note        Runs on a PC. The port is tested here, not spif: spif's calls
  *              land on a fake that keeps the chips in RAM. The port uses the
  *              calls that return once done, so the fake has only those: one
- *              that called a _nb call or spif_wait() would not link. It
+ *              that called a _nb call or spif_process() would not link. It
  *              programs as a NOR chip does, clearing bits only, and counts
  *              anything a careful port would never do. The real littlefs runs
  *              on top, from test/littlefs, with its asserts on.
