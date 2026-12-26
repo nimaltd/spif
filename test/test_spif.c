@@ -322,6 +322,11 @@ void assert_failed(uint8_t *file, uint32_t line)
  */
 uint32_t HAL_GetTick(void)
 {
+#if (OSAL_RTOS == OSAL_RTOS_NONE)
+    /* Nothing sleeps without an RTOS, so the clock moves as it is asked. */
+    now_us += 1U;
+#endif
+
     return (now_us / 1000U) + tick_jump_ms;
 }
 
@@ -874,7 +879,11 @@ void test_init_waits_for_power_up(void)
     mutex_created_at = NULL;
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
-    TEST_ASSERT_EQUAL_INT_MESSAGE(1, sleeps, "waited for power up again");
+#if (OSAL_RTOS != OSAL_RTOS_NONE)
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2, sleeps, "two ticks, since the first may be nearly over");
+#else
+    TEST_ASSERT_EQUAL_INT(0, sleeps);
+#endif
 }
 
 /*****************************************************************************************************/

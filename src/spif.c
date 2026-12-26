@@ -234,6 +234,7 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
     uint8_t    id[SPIF_ID_BYTES]  = { 0U, 0U, 0U, 0U, 0U, 0U };
     uint8_t    status             = 0U;
     uint32_t   size               = 0U;
+    uint32_t   start              = 0U;
 
     assert_param(handle != NULL);
     assert_param(hspi != NULL);
@@ -274,7 +275,13 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
             break;
         }
 
-        osal_delay_ms(SPIF_POLL_MS);
+        /* Past one whole tick, since the one under way may be nearly over. */
+        start = HAL_GetTick();
+
+        while ((HAL_GetTick() - start) <= SPIF_POLL_MS)
+        {
+            osal_pause();
+        }
 
         /* An MCU reset in the middle of an erase does not stop the chip, and
            until it is done it answers a status read and nothing else, not even

@@ -19,7 +19,7 @@ target_compile_features(spif PUBLIC c_std_11)
 add_library(unity STATIC unity/unity.c)
 target_include_directories(unity PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/unity)
 
-set(SPIF_WARNINGS -Wall -Wextra -Wpedantic -Werror)
+set(SPIF_WARNINGS -Wall -Wextra -Wpedantic -Werror -Wundef -Wformat -Wformat-security)
 
 # spif reaches the RTOS only through osal, and the fake osal in fake/ lets the
 # tests hold, refuse or delay the mutex at will, so there is no build per RTOS:

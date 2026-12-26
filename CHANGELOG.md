@@ -137,6 +137,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- The wait after the chip is woken in `spif_init()` is at least a whole tick, through
+  osal. With an RTOS it could end before the 30 us a chip may need.
 - The lock was not a lock. Two threads could both see it free and both take it.
 - A read of 64 KB or more was handed to the HAL whole, which counts in 16 bits.
   64 KB became 0 and was refused, and 70000 bytes became 4464, so only the
