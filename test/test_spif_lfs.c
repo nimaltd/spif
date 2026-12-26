@@ -308,8 +308,8 @@ void setUp(void)
     {
         (void)memset(&chips[i], 0, sizeof(chips[i]));
         (void)memset(chips[i].memory, 0xFF, sizeof(chips[i].memory));
-        chips[i].flash.size        = CHIP_BYTES;
-        chips[i].flash.sector_size = CHIP_SECTOR;
+        chips[i].flash.info.size        = CHIP_BYTES;
+        chips[i].flash.info.sector_size = CHIP_SECTOR;
     }
 
     refuse_with        = SPIF_ERR_NONE;
@@ -346,7 +346,7 @@ static void test_init_fills_in_the_config(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_lfs_init(&fs, &chips[0].flash));
 
     TEST_ASSERT_EQUAL_PTR(&fs, fs.cfg.context);
-    TEST_ASSERT_EQUAL_PTR(&chips[0].flash, fs.flash);
+    TEST_ASSERT_EQUAL_PTR(&chips[0].flash, fs.priv.flash);
     TEST_ASSERT_NOT_NULL(fs.cfg.read);
     TEST_ASSERT_NOT_NULL(fs.cfg.prog);
     TEST_ASSERT_NOT_NULL(fs.cfg.erase);
@@ -358,9 +358,9 @@ static void test_init_fills_in_the_config(void)
     TEST_ASSERT_EQUAL_UINT32(SPIF_LFS_CACHE_SIZE, fs.cfg.cache_size);
     TEST_ASSERT_EQUAL_UINT32(SPIF_LFS_LOOKAHEAD_SIZE, fs.cfg.lookahead_size);
     TEST_ASSERT_EQUAL_INT32(500, fs.cfg.block_cycles);
-    TEST_ASSERT_EQUAL_PTR(fs.read_buffer, fs.cfg.read_buffer);
-    TEST_ASSERT_EQUAL_PTR(fs.prog_buffer, fs.cfg.prog_buffer);
-    TEST_ASSERT_EQUAL_PTR(fs.lookahead_buffer, fs.cfg.lookahead_buffer);
+    TEST_ASSERT_EQUAL_PTR(fs.priv.read_buffer, fs.cfg.read_buffer);
+    TEST_ASSERT_EQUAL_PTR(fs.priv.prog_buffer, fs.cfg.prog_buffer);
+    TEST_ASSERT_EQUAL_PTR(fs.priv.lookahead_buffer, fs.cfg.lookahead_buffer);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, chips[0].calls, "init touched the chip");
 }
 
@@ -386,7 +386,7 @@ static void test_init_clears_what_it_does_not_set(void)
  */
 static void test_a_chip_spif_init_refused_is_refused(void)
 {
-    chips[0].flash.size = 0U;
+    chips[0].flash.info.size = 0U;
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, spif_lfs_init(&fs, &chips[0].flash));
 }
@@ -397,7 +397,7 @@ static void test_a_chip_spif_init_refused_is_refused(void)
  */
 static void test_a_sector_the_cache_does_not_divide_is_refused(void)
 {
-    chips[0].flash.sector_size = SPIF_LFS_CACHE_SIZE + (SPIF_LFS_CACHE_SIZE / 2U);
+    chips[0].flash.info.sector_size = SPIF_LFS_CACHE_SIZE + (SPIF_LFS_CACHE_SIZE / 2U);
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, spif_lfs_init(&fs, &chips[0].flash));
 }

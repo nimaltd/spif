@@ -128,7 +128,7 @@ extern "C"
 */
 
 /* The same on every SPI NOR flash this driver supports. A sector, the smallest
-   part a chip erases, is not: it is the sector_size field of spif_t. */
+   part a chip erases, is not: it is info.sector_size in spif_t. */
 #define SPIF_PAGE_SIZE              256U    /* Most one write command can carry. */
 #define SPIF_BLOCK32_SIZE           32768U
 #define SPIF_BLOCK_SIZE             65536U
@@ -137,11 +137,11 @@ extern "C"
    from a number back to the address it starts at. A sector's size depends on
    the chip, so the two sector ones take the handle as well. */
 #define SPIF_ADDRESS_TO_PAGE(address)           ((uint32_t)(address) / SPIF_PAGE_SIZE)
-#define SPIF_ADDRESS_TO_SECTOR(handle, address) ((uint32_t)(address) / (handle)->sector_size)
+#define SPIF_ADDRESS_TO_SECTOR(handle, address) ((uint32_t)(address) / (handle)->info.sector_size)
 #define SPIF_ADDRESS_TO_BLOCK32(address)        ((uint32_t)(address) / SPIF_BLOCK32_SIZE)
 #define SPIF_ADDRESS_TO_BLOCK(address)          ((uint32_t)(address) / SPIF_BLOCK_SIZE)
 #define SPIF_PAGE_TO_ADDRESS(page)              ((uint32_t)(page) * SPIF_PAGE_SIZE)
-#define SPIF_SECTOR_TO_ADDRESS(handle, sector)  ((uint32_t)(sector) * (handle)->sector_size)
+#define SPIF_SECTOR_TO_ADDRESS(handle, sector)  ((uint32_t)(sector) * (handle)->info.sector_size)
 #define SPIF_BLOCK32_TO_ADDRESS(block32)        ((uint32_t)(block32) * SPIF_BLOCK32_SIZE)
 #define SPIF_BLOCK_TO_ADDRESS(block)            ((uint32_t)(block) * SPIF_BLOCK_SIZE)
 
@@ -196,36 +196,56 @@ typedef enum
 
 /*****************************************************************************************************/
 /**
+ * @brief What is known of the chip.
+ */
+typedef struct
+{
+    uint32_t size;         /**< Bytes in the chip, 0 until spif_init() works. */
+    uint32_t sector_size;  /**< Bytes a sector erase clears, 4 KB on most.    */
+    uint8_t  manufacturer; /**< JEDEC maker, a SPIF_MANUFACTURER_ value.      */
+    uint8_t  memory_type;  /**< JEDEC memory type, from the maker's own list. */
+
+} spif_info_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief What the library keeps for itself. Not yours to read or to change.
+ */
+typedef struct
+{
+    SPI_HandleTypeDef *hspi;             /**< The bus the chip is on.                      */
+    GPIO_TypeDef      *cs_port;          /**< Chip select port.                            */
+    uint16_t          cs_pin;            /**< Chip select pin.                             */
+    uint8_t           family;            /**< Which of the makers' differences apply.      */
+    uint8_t           address_bytes;     /**< Address bytes each command sends, 3 or 4.    */
+    uint8_t           cmd_read;          /**< Fast read, for this chip's addressing.       */
+    uint8_t           cmd_program;       /**< Page program.                                */
+    uint8_t           cmd_erase_sector;  /**< Sector erase.                                */
+    uint8_t           cmd_erase_block32; /**< 32 KB erase, 0 when the chip has none.       */
+    uint8_t           cmd_erase_block;   /**< 64 KB erase, 0 when the chip has none.       */
+    osal_mutex_t      mutex;             /**< Lets one thread use the chip at a time.      */
+#if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
+    uint8_t           *job_data;         /**< The piece under way, in the caller's buffer. */
+    size_t            job_left;          /**< Bytes, or erases, still to go, it included.  */
+    uint32_t          job_address;       /**< Where in the chip it goes.                   */
+    uint32_t          job_unit;          /**< Bytes one erase of an erase job clears.      */
+    uint32_t          job_start;         /**< HAL_GetTick() when it started.               */
+    uint32_t          job_timeout;       /**< Time it may take.                            */
+    spif_err_t        job_result;        /**< How the last job ended, for spif_process().  */
+    uint8_t           job_state;         /**< What the job is doing.                       */
+    uint8_t           job_command;       /**< The command an erase job sends.              */
+#endif
+
+} spif_priv_t;
+
+/*****************************************************************************************************/
+/**
  * @brief One flash chip. Declare one per chip and hand it to spif_init().
  */
 typedef struct
 {
-    SPI_HandleTypeDef *hspi;             /**< The bus the chip is on.                       */
-    GPIO_TypeDef      *cs_port;          /**< Chip select port.                             */
-    uint32_t          size;              /**< Bytes in the chip, 0 until spif_init() works. */
-    uint32_t          sector_size;       /**< Bytes a sector erase clears, 4 KB on most.    */
-    uint16_t          cs_pin;            /**< Chip select pin.                              */
-    uint8_t           manufacturer;      /**< JEDEC maker, a SPIF_MANUFACTURER_ value.      */
-    uint8_t           memory_type;       /**< JEDEC memory type, from the maker's own list. */
-    uint8_t           family;            /**< Which of the makers' differences apply.       */
-    uint8_t           address_bytes;     /**< Address bytes each command sends, 3 or 4.     */
-    uint8_t           cmd_read;          /**< Fast read, for this chip's addressing.        */
-    uint8_t           cmd_program;       /**< Page program.                                 */
-    uint8_t           cmd_erase_sector;  /**< Sector erase.                                 */
-    uint8_t           cmd_erase_block32; /**< 32 KB erase, 0 when the chip has none.        */
-    uint8_t           cmd_erase_block;   /**< 64 KB erase, 0 when the chip has none.        */
-    osal_mutex_t      mutex;             /**< Lets one thread use the chip at a time.       */
-#if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
-    uint8_t           *job_data;         /**< The piece under way, in the caller's buffer.  */
-    size_t            job_left;          /**< Bytes, or erases, still to go, it included.   */
-    uint32_t          job_address;       /**< Where in the chip it goes.                    */
-    uint32_t          job_unit;          /**< Bytes one erase of an erase job clears.       */
-    uint32_t          job_start;         /**< HAL_GetTick() when it started.                */
-    uint32_t          job_timeout;       /**< Time it may take.                             */
-    spif_err_t        job_result;        /**< How the last job ended, for spif_process().   */
-    uint8_t           job_state;         /**< What the job is doing.                        */
-    uint8_t           job_command;       /**< The command an erase job sends.               */
-#endif
+    spif_info_t info; /**< What is known of the chip, for you to read. */
+    spif_priv_t priv; /**< The library's own.                          */
 
 } spif_t;
 

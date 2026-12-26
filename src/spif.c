@@ -245,15 +245,15 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
     {
         /* A size of 0 marks the handle as not set up, and every other call
            refuses it. It stays 0 until every step below has worked. */
-        handle->size    = 0U;
-        handle->hspi    = hspi;
-        handle->cs_port = cs_port;
-        handle->cs_pin  = cs_pin;
+        handle->info.size    = 0U;
+        handle->priv.hspi    = hspi;
+        handle->priv.cs_port = cs_port;
+        handle->priv.cs_pin  = cs_pin;
 
 #if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
         /* No job runs, and spif_process() has nothing to report. */
-        handle->job_state  = SPIF_JOB_IDLE;
-        handle->job_result = SPIF_ERR_NONE;
+        handle->priv.job_state  = SPIF_JOB_IDLE;
+        handle->priv.job_result = SPIF_ERR_NONE;
 #endif
 
         /* Deselected from the start, so the chip ignores anything sent on the
@@ -288,9 +288,9 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
            for its ID. 0xFF is a line no chip drives, so no wait for that.
            shortcut: asks one die of a stacked chip, since its size is not known
            yet. Ask each once the ID is read, if a reset there is ever a problem. */
-        handle->manufacturer = 0U;
-        handle->family       = SPIF_FAMILY_STANDARD;
-        err                  = spif_register(handle, SPIF_CMD_READ_STATUS, &status);
+        handle->info.manufacturer = 0U;
+        handle->priv.family       = SPIF_FAMILY_STANDARD;
+        err                       = spif_register(handle, SPIF_CMD_READ_STATUS, &status);
 
         if ((err == SPIF_ERR_NONE) && (status != 0xFFU) && ((status & SPIF_STATUS_BUSY) != 0U))
         {
@@ -319,8 +319,8 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
 
         /* Kept even for a chip refused below, so the caller can see what
            answered: 0xFF for no chip at all. */
-        handle->manufacturer = id[0];
-        handle->memory_type  = id[1];
+        handle->info.manufacturer = id[0];
+        handle->info.memory_type  = id[1];
 
         size = spif_size_bytes(id);
 
@@ -336,7 +336,8 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
            and the usual commands then take four. The dedicated 4 byte commands
            are missing on the W25Q256FV, which the switch avoids. Micron wants
            a write enable before it, and the others do not mind one. */
-        if ((handle->address_bytes == 4U) && (handle->manufacturer != SPIF_MANUFACTURER_SPANSION))
+        if ((handle->priv.address_bytes == 4U) &&
+            (handle->info.manufacturer != SPIF_MANUFACTURER_SPANSION))
         {
             err = spif_simple(handle, SPIF_CMD_WRITE_ENABLE);
 
@@ -365,15 +366,15 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
         /* The mutex comes last, so a chip that was not found leaves no mutex
            behind. Without an RTOS osal makes nothing, and with one it most
            often fails for a heap that is too small. */
-        if (osal_mutex_create(&handle->mutex) != OSAL_ERR_NONE)
+        if (osal_mutex_create(&handle->priv.mutex) != OSAL_ERR_NONE)
         {
             err = SPIF_ERR_MUTEX;
             break;
         }
 
         /* Only now may the other calls use it. */
-        handle->size = size;
-        err          = protection;
+        handle->info.size = size;
+        err               = protection;
     }
     while (false);
 
@@ -417,7 +418,7 @@ spif_err_t spif_read(spif_t *handle, uint32_t address, uint8_t *data, size_t len
                plain read stops at 50 MHz on some. After the address and one
                dummy byte the chip sends from there on, to the end of the chip. */
             spif_select(handle, true);
-            err = spif_command(handle, handle->cmd_read, address, handle->address_bytes, 1U);
+            err = spif_command(handle, handle->priv.cmd_read, address, handle->priv.address_bytes, 1U);
 
             if (err == SPIF_ERR_NONE)
             {
@@ -425,7 +426,7 @@ spif_err_t spif_read(spif_t *handle, uint32_t address, uint8_t *data, size_t len
             }
 
             spif_select(handle, false);
-            osal_mutex_unlock(&handle->mutex);
+            osal_mutex_unlock(&handle->priv.mutex);
         }
     }
 
@@ -495,7 +496,7 @@ spif_err_t spif_write(spif_t *handle, uint32_t address, const uint8_t *data, siz
                 done += step;
             }
 
-            osal_mutex_unlock(&handle->mutex);
+            osal_mutex_unlock(&handle->priv.mutex);
         }
     }
 
@@ -536,7 +537,7 @@ spif_err_t spif_read(spif_t *handle, uint32_t address, uint8_t *data, size_t len
         if (err == SPIF_ERR_NONE)
         {
             err = spif_wait_started(handle, spif_read_nb(handle, address, data, len));
-            osal_mutex_unlock(&handle->mutex);
+            osal_mutex_unlock(&handle->priv.mutex);
         }
     }
 
@@ -576,7 +577,7 @@ spif_err_t spif_write(spif_t *handle, uint32_t address, const uint8_t *data, siz
         if (err == SPIF_ERR_NONE)
         {
             err = spif_wait_started(handle, spif_write_nb(handle, address, data, len));
-            osal_mutex_unlock(&handle->mutex);
+            osal_mutex_unlock(&handle->priv.mutex);
         }
     }
 
@@ -601,7 +602,7 @@ spif_err_t spif_erase_sector(spif_t *handle, uint32_t sector)
 {
     assert_param(handle != NULL);
 
-    return spif_erase(handle, handle->cmd_erase_sector, sector, handle->sector_size,
+    return spif_erase(handle, handle->priv.cmd_erase_sector, sector, handle->info.sector_size,
                       SPIF_TIMEOUT_SECTOR_MS);
 }
 
@@ -618,7 +619,7 @@ spif_err_t spif_erase_block32(spif_t *handle, uint32_t block32)
 {
     assert_param(handle != NULL);
 
-    return spif_erase(handle, handle->cmd_erase_block32, block32, SPIF_BLOCK32_SIZE,
+    return spif_erase(handle, handle->priv.cmd_erase_block32, block32, SPIF_BLOCK32_SIZE,
                       SPIF_TIMEOUT_BLOCK32_MS);
 }
 
@@ -635,7 +636,7 @@ spif_err_t spif_erase_block(spif_t *handle, uint32_t block)
 {
     assert_param(handle != NULL);
 
-    return spif_erase(handle, handle->cmd_erase_block, block, SPIF_BLOCK_SIZE,
+    return spif_erase(handle, handle->priv.cmd_erase_block, block, SPIF_BLOCK_SIZE,
                       SPIF_TIMEOUT_BLOCK_MS);
 }
 
@@ -681,7 +682,7 @@ spif_err_t spif_unique_id(spif_t *handle, uint8_t *id)
     assert_param(handle != NULL);
     assert_param(id != NULL);
 
-    if ((handle->size == 0U) ||
+    if ((handle->info.size == 0U) ||
         !spif_id_command(handle, &command, &address, &address_bytes, &dummy_bytes))
     {
         /* A handle spif_init() did not accept, or a chip without a known ID:
@@ -689,7 +690,7 @@ spif_err_t spif_unique_id(spif_t *handle, uint8_t *id)
         err = SPIF_ERR_INVALID;
     }
 #if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
-    else if (handle->job_state != SPIF_JOB_IDLE)
+    else if (handle->priv.job_state != SPIF_JOB_IDLE)
     {
         /* One job at a time. spif_process() says when the last has ended. */
         err = SPIF_ERR_BUSY;
@@ -710,7 +711,7 @@ spif_err_t spif_unique_id(spif_t *handle, uint8_t *id)
             }
 
             spif_select(handle, false);
-            osal_mutex_unlock(&handle->mutex);
+            osal_mutex_unlock(&handle->priv.mutex);
         }
     }
 
@@ -752,10 +753,10 @@ spif_err_t spif_read_nb(spif_t *handle, uint32_t address, uint8_t *data, size_t 
         if (err == SPIF_ERR_NONE)
         {
             /* The mutex is held until the job ends. */
-            handle->job_state   = SPIF_JOB_READ;
-            handle->job_data    = data;
-            handle->job_left    = len;
-            handle->job_address = address;
+            handle->priv.job_state   = SPIF_JOB_READ;
+            handle->priv.job_data    = data;
+            handle->priv.job_left    = len;
+            handle->priv.job_address = address;
 
 #if (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
             /* A fast read, which every chip takes at any clock, where the
@@ -764,7 +765,7 @@ spif_err_t spif_read_nb(spif_t *handle, uint32_t address, uint8_t *data, size_t 
                chip. The DMA brings the data in, and the chip stays selected
                until spif_process() sees the last of it arrive. */
             spif_select(handle, true);
-            err = spif_command(handle, handle->cmd_read, address, handle->address_bytes, 1U);
+            err = spif_command(handle, handle->priv.cmd_read, address, handle->priv.address_bytes, 1U);
 
             if (err == SPIF_ERR_NONE)
             {
@@ -794,7 +795,7 @@ spif_err_t spif_read_nb(spif_t *handle, uint32_t address, uint8_t *data, size_t 
        leaves it alone: that job, and its result, are another call's. */
     if (err != SPIF_ERR_BUSY)
     {
-        handle->job_result = err;
+        handle->priv.job_result = err;
     }
 
     return err;
@@ -836,10 +837,10 @@ spif_err_t spif_write_nb(spif_t *handle, uint32_t address, const uint8_t *data, 
             /* The mutex is held until the job ends. The HAL takes a pointer to
                non-const, but sending only reads through it, so casting the
                const away is safe. */
-            handle->job_data    = (uint8_t *)data;
-            handle->job_left    = len;
-            handle->job_address = address;
-            err                 = spif_job_page(handle);
+            handle->priv.job_data    = (uint8_t *)data;
+            handle->priv.job_left    = len;
+            handle->priv.job_address = address;
+            err                      = spif_job_page(handle);
 
             if (err != SPIF_ERR_NONE)
             {
@@ -853,7 +854,7 @@ spif_err_t spif_write_nb(spif_t *handle, uint32_t address, const uint8_t *data, 
        leaves it alone: that job, and its result, are another call's. */
     if (err != SPIF_ERR_BUSY)
     {
-        handle->job_result = err;
+        handle->priv.job_result = err;
     }
 
     return err;
@@ -873,7 +874,7 @@ spif_err_t spif_erase_sector_nb(spif_t *handle, uint32_t sector)
 {
     assert_param(handle != NULL);
 
-    return spif_erase_job(handle, handle->cmd_erase_sector, sector, handle->sector_size,
+    return spif_erase_job(handle, handle->priv.cmd_erase_sector, sector, handle->info.sector_size,
                           SPIF_TIMEOUT_SECTOR_MS);
 }
 
@@ -890,7 +891,7 @@ spif_err_t spif_erase_block32_nb(spif_t *handle, uint32_t block32)
 {
     assert_param(handle != NULL);
 
-    return spif_erase_job(handle, handle->cmd_erase_block32, block32, SPIF_BLOCK32_SIZE,
+    return spif_erase_job(handle, handle->priv.cmd_erase_block32, block32, SPIF_BLOCK32_SIZE,
                           SPIF_TIMEOUT_BLOCK32_MS);
 }
 
@@ -907,7 +908,7 @@ spif_err_t spif_erase_block_nb(spif_t *handle, uint32_t block)
 {
     assert_param(handle != NULL);
 
-    return spif_erase_job(handle, handle->cmd_erase_block, block, SPIF_BLOCK_SIZE,
+    return spif_erase_job(handle, handle->priv.cmd_erase_block, block, SPIF_BLOCK_SIZE,
                           SPIF_TIMEOUT_BLOCK_MS);
 }
 
@@ -945,20 +946,20 @@ spif_err_t spif_process(spif_t *handle)
 
     assert_param(handle != NULL);
 
-    if ((handle->job_state == SPIF_JOB_PROGRAM) || (handle->job_state == SPIF_JOB_ERASE))
+    if ((handle->priv.job_state == SPIF_JOB_PROGRAM) || (handle->priv.job_state == SPIF_JOB_ERASE))
     {
         /* The chip is storing a page or erasing: ask it once whether it has
            finished. */
         err = spif_job_stored(handle);
     }
 #if (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
-    else if (handle->job_state != SPIF_JOB_IDLE)
+    else if (handle->priv.job_state != SPIF_JOB_IDLE)
     {
         /* Data is moving: ask the HAL once whether the DMA has finished. */
         err = spif_job_moved(handle);
     }
 #else
-    else if (handle->job_state == SPIF_JOB_READ)
+    else if (handle->priv.job_state == SPIF_JOB_READ)
     {
         /* A read: the next piece, now. */
         err = spif_job_read(handle);
@@ -971,12 +972,12 @@ spif_err_t spif_process(spif_t *handle)
 
     /* Ended, well or not: the chip and the mutex are given back, and how it
        ended is kept for the next question. */
-    if ((err != SPIF_ERR_BUSY) && (handle->job_state != SPIF_JOB_IDLE))
+    if ((err != SPIF_ERR_BUSY) && (handle->priv.job_state != SPIF_JOB_IDLE))
     {
         spif_job_end(handle, err);
     }
 
-    return (err == SPIF_ERR_BUSY) ? SPIF_ERR_BUSY : handle->job_result;
+    return (err == SPIF_ERR_BUSY) ? SPIF_ERR_BUSY : handle->priv.job_result;
 }
 
 #endif /* SPIF_MODE == SPIF_MODE_NON_BLOCKING */
@@ -1025,7 +1026,7 @@ static spif_err_t spif_erase(spif_t *handle, uint8_t command, uint32_t number, u
                 }
             }
 
-            osal_mutex_unlock(&handle->mutex);
+            osal_mutex_unlock(&handle->priv.mutex);
         }
     }
 
@@ -1059,7 +1060,7 @@ static spif_err_t spif_receive(spif_t *handle, uint8_t *data, size_t len)
         }
 
 #if (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
-        err = spif_hal_error(HAL_SPI_Receive_DMA(handle->hspi, &data[done], (uint16_t)piece));
+        err = spif_hal_error(HAL_SPI_Receive_DMA(handle->priv.hspi, &data[done], (uint16_t)piece));
 
         if (err == SPIF_ERR_NONE)
         {
@@ -1135,7 +1136,7 @@ static spif_err_t spif_erase(spif_t *handle, uint8_t command, uint32_t number, u
         if (err == SPIF_ERR_NONE)
         {
             err = spif_wait_started(handle, spif_erase_job(handle, command, number, unit, timeout_ms));
-            osal_mutex_unlock(&handle->mutex);
+            osal_mutex_unlock(&handle->priv.mutex);
         }
     }
 
@@ -1168,12 +1169,12 @@ static spif_err_t spif_erase_job(spif_t *handle, uint8_t command, uint32_t numbe
             /* The mutex is held until the job ends. The first erase goes now,
                and spif_process() sends each of the others once the chip has
                done the one before. */
-            handle->job_command = erase.command;
-            handle->job_address = erase.address;
-            handle->job_unit    = erase.step;
-            handle->job_left    = erase.count;
-            handle->job_timeout = erase.timeout;
-            err                 = spif_job_erase(handle);
+            handle->priv.job_command = erase.command;
+            handle->priv.job_address = erase.address;
+            handle->priv.job_unit    = erase.step;
+            handle->priv.job_left    = erase.count;
+            handle->priv.job_timeout = erase.timeout;
+            err                      = spif_job_erase(handle);
 
             if (err != SPIF_ERR_NONE)
             {
@@ -1187,7 +1188,7 @@ static spif_err_t spif_erase_job(spif_t *handle, uint8_t command, uint32_t numbe
        leaves it alone: that job, and its result, are another call's. */
     if (err != SPIF_ERR_BUSY)
     {
-        handle->job_result = err;
+        handle->priv.job_result = err;
     }
 
     return err;
@@ -1202,21 +1203,22 @@ static spif_err_t spif_erase_job(spif_t *handle, uint8_t command, uint32_t numbe
  */
 static spif_err_t spif_job_page(spif_t *handle)
 {
-    spif_err_t err = spif_page(handle, handle->job_address, handle->job_data,
-                               spif_chunk(handle->job_address, handle->job_left, SPIF_PAGE_SIZE));
+    spif_err_t err = spif_page(handle, handle->priv.job_address, handle->priv.job_data,
+                               spif_chunk(handle->priv.job_address, handle->priv.job_left,
+                                          SPIF_PAGE_SIZE));
 
 #if (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
     /* The DMA sends the data, and spif_process() lets the chip go once it
        has. spif_moved() gives it SPIF_TIMEOUT_TRANSFER_MS, and the page's own
        time is set once it is out. */
-    handle->job_state = SPIF_JOB_SEND;
+    handle->priv.job_state = SPIF_JOB_SEND;
 #else
     /* The chip stores the page now. */
-    handle->job_state   = SPIF_JOB_PROGRAM;
-    handle->job_timeout = SPIF_TIMEOUT_PAGE_MS;
+    handle->priv.job_state   = SPIF_JOB_PROGRAM;
+    handle->priv.job_timeout = SPIF_TIMEOUT_PAGE_MS;
 #endif
 
-    handle->job_start = HAL_GetTick();
+    handle->priv.job_start = HAL_GetTick();
 
     return err;
 }
@@ -1230,11 +1232,11 @@ static spif_err_t spif_job_page(spif_t *handle)
  */
 static spif_err_t spif_job_erase(spif_t *handle)
 {
-    spif_err_t err = spif_erase_send(handle, handle->job_command, handle->job_address);
+    spif_err_t err = spif_erase_send(handle, handle->priv.job_command, handle->priv.job_address);
 
     /* The erase starts when chip select goes high, and its time with it. */
-    handle->job_state = SPIF_JOB_ERASE;
-    handle->job_start = HAL_GetTick();
+    handle->priv.job_state = SPIF_JOB_ERASE;
+    handle->priv.job_start = HAL_GetTick();
 
     return err;
 }
@@ -1251,16 +1253,17 @@ static spif_err_t spif_job_erase(spif_t *handle)
 static spif_err_t spif_job_receive(spif_t *handle)
 {
     /* The HAL counts in 16 bits, so a long read goes in pieces. */
-    size_t piece = handle->job_left;
+    size_t piece = handle->priv.job_left;
 
     if (piece > SPIF_TRANSFER_LIMIT)
     {
         piece = SPIF_TRANSFER_LIMIT;
     }
 
-    handle->job_start = HAL_GetTick();
+    handle->priv.job_start = HAL_GetTick();
 
-    return spif_hal_error(HAL_SPI_Receive_DMA(handle->hspi, handle->job_data, (uint16_t)piece));
+    return spif_hal_error(HAL_SPI_Receive_DMA(handle->priv.hspi, handle->priv.job_data,
+                                              (uint16_t)piece));
 }
 
 /*****************************************************************************************************/
@@ -1273,22 +1276,22 @@ static spif_err_t spif_job_receive(spif_t *handle)
  */
 static spif_err_t spif_job_moved(spif_t *handle)
 {
-    spif_err_t err   = spif_moved(handle, handle->job_start);
-    size_t     piece = handle->job_left;
+    spif_err_t err   = spif_moved(handle, handle->priv.job_start);
+    size_t     piece = handle->priv.job_left;
 
     if (piece > SPIF_TRANSFER_LIMIT)
     {
         piece = SPIF_TRANSFER_LIMIT;
     }
 
-    if ((err == SPIF_ERR_NONE) && (handle->job_state == SPIF_JOB_SEND))
+    if ((err == SPIF_ERR_NONE) && (handle->priv.job_state == SPIF_JOB_SEND))
     {
         /* The page is out. The chip stores it once it is let go. */
         spif_select(handle, false);
-        handle->job_state   = SPIF_JOB_PROGRAM;
-        handle->job_start   = HAL_GetTick();
-        handle->job_timeout = SPIF_TIMEOUT_PAGE_MS;
-        err                 = SPIF_ERR_BUSY;
+        handle->priv.job_state   = SPIF_JOB_PROGRAM;
+        handle->priv.job_start   = HAL_GetTick();
+        handle->priv.job_timeout = SPIF_TIMEOUT_PAGE_MS;
+        err                      = SPIF_ERR_BUSY;
     }
     else if ((err == SPIF_ERR_NONE) && spif_job_advance(handle, (uint32_t)piece))
     {
@@ -1317,7 +1320,7 @@ static spif_err_t spif_job_moved(spif_t *handle)
  */
 static spif_err_t spif_job_read(spif_t *handle)
 {
-    size_t     piece = handle->job_left;
+    size_t     piece = handle->priv.job_left;
     spif_err_t err   = SPIF_ERR_NONE;
 
     /* No more than SPIF_POLL_CHUNK, so no single call keeps the caller longer
@@ -1332,11 +1335,12 @@ static spif_err_t spif_job_read(spif_t *handle)
        lets the chip go after it, so between the caller's calls the bus is
        free for other devices. */
     spif_select(handle, true);
-    err = spif_command(handle, handle->cmd_read, handle->job_address, handle->address_bytes, 1U);
+    err = spif_command(handle, handle->priv.cmd_read, handle->priv.job_address,
+                       handle->priv.address_bytes, 1U);
 
     if (err == SPIF_ERR_NONE)
     {
-        err = spif_transfer(handle, handle->job_data, piece, true);
+        err = spif_transfer(handle, handle->priv.job_data, piece, true);
     }
 
     spif_select(handle, false);
@@ -1361,12 +1365,12 @@ static spif_err_t spif_job_read(spif_t *handle)
  */
 static spif_err_t spif_job_stored(spif_t *handle)
 {
-    spif_err_t err = spif_done(handle, handle->job_start, handle->job_timeout);
+    spif_err_t err = spif_done(handle, handle->priv.job_start, handle->priv.job_timeout);
 
-    if ((err == SPIF_ERR_NONE) && (handle->job_state == SPIF_JOB_PROGRAM))
+    if ((err == SPIF_ERR_NONE) && (handle->priv.job_state == SPIF_JOB_PROGRAM))
     {
         /* Stored: on to the next page, if there is one. */
-        if (spif_job_advance(handle, spif_chunk(handle->job_address, handle->job_left,
+        if (spif_job_advance(handle, spif_chunk(handle->priv.job_address, handle->priv.job_left,
                                                 SPIF_PAGE_SIZE)))
         {
             err = spif_job_page(handle);
@@ -1376,10 +1380,10 @@ static spif_err_t spif_job_stored(spif_t *handle)
     else if (err == SPIF_ERR_NONE)
     {
         /* Erased: on to the next erase, if there is one. */
-        handle->job_address += handle->job_unit;
-        handle->job_left--;
+        handle->priv.job_address += handle->priv.job_unit;
+        handle->priv.job_left--;
 
-        if (handle->job_left > 0U)
+        if (handle->priv.job_left > 0U)
         {
             err = spif_job_erase(handle);
             err = (err == SPIF_ERR_NONE) ? SPIF_ERR_BUSY : err;
@@ -1403,11 +1407,11 @@ static spif_err_t spif_job_stored(spif_t *handle)
  */
 static bool spif_job_advance(spif_t *handle, uint32_t step)
 {
-    handle->job_data     = &handle->job_data[step];
-    handle->job_address += step;
-    handle->job_left    -= step;
+    handle->priv.job_data     = &handle->priv.job_data[step];
+    handle->priv.job_address += step;
+    handle->priv.job_left    -= step;
 
-    return (handle->job_left > 0U);
+    return (handle->priv.job_left > 0U);
 }
 
 /*****************************************************************************************************/
@@ -1419,8 +1423,8 @@ static bool spif_job_advance(spif_t *handle, uint32_t step)
  */
 static void spif_job_end(spif_t *handle, spif_err_t err)
 {
-    handle->job_state  = SPIF_JOB_IDLE;
-    handle->job_result = err;
+    handle->priv.job_state  = SPIF_JOB_IDLE;
+    handle->priv.job_result = err;
 
 #if (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
     /* With DMA a read, or a page on its way out, can end or fail with the chip
@@ -1428,7 +1432,7 @@ static void spif_job_end(spif_t *handle, spif_err_t err)
     spif_select(handle, false);
 #endif
 
-    osal_mutex_unlock(&handle->mutex);
+    osal_mutex_unlock(&handle->priv.mutex);
 }
 
 /*****************************************************************************************************/
@@ -1456,7 +1460,7 @@ static spif_err_t spif_wait_started(spif_t *handle, spif_err_t err)
             /* A read by polling moves a piece with every step and waits for
                nothing, so a pause would only slow it down. A yield gives the
                threads of the same priority a turn between pieces instead. */
-            if (handle->job_state == SPIF_JOB_READ)
+            if (handle->priv.job_state == SPIF_JOB_READ)
             {
                 osal_yield();
             }
@@ -1515,20 +1519,20 @@ static spif_err_t spif_check(const spif_t *handle, uint32_t address, size_t len)
 {
     spif_err_t err = SPIF_ERR_NONE;
 
-    if (handle->size == 0U)
+    if (handle->info.size == 0U)
     {
         /* A handle spif_init() did not accept. A NULL pointer is the caller's
            bug, left to assert_param. */
         err = SPIF_ERR_INVALID;
     }
 #if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
-    else if (handle->job_state != SPIF_JOB_IDLE)
+    else if (handle->priv.job_state != SPIF_JOB_IDLE)
     {
         /* One job at a time. spif_process() says when the last has ended. */
         err = SPIF_ERR_BUSY;
     }
 #endif
-    else if ((address > handle->size) || (len > (size_t)(handle->size - address)))
+    else if ((address > handle->info.size) || (len > (size_t)(handle->info.size - address)))
     {
         /* Past the end of the chip. Written as a subtraction, because address
            + len can wrap past zero and then look small enough. Sent anyway,
@@ -1567,31 +1571,32 @@ static spif_err_t spif_plan(const spif_t *handle, uint8_t command, uint32_t numb
     erase->count   = 1U;
     erase->timeout = timeout_ms;
 
-    if (handle->size == 0U)
+    if (handle->info.size == 0U)
     {
         /* A handle spif_init() did not accept. */
         err = SPIF_ERR_INVALID;
     }
 #if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
-    else if (handle->job_state != SPIF_JOB_IDLE)
+    else if (handle->priv.job_state != SPIF_JOB_IDLE)
     {
         /* One job at a time. spif_process() says when the last has ended. */
         err = SPIF_ERR_BUSY;
     }
 #endif
-    else if ((unit == 0U) && (handle->size > SPIF_DIE_SIZE))
+    else if ((unit == 0U) && (handle->info.size > SPIF_DIE_SIZE))
     {
         /* A chip over 64 MB is two or four dies, and the makers differ in how
            a whole one is erased. So it goes a block at a time, or a sector at
            a time on a chip with no 64 KB erase. */
-        erase->command = (handle->cmd_erase_block != 0U) ? handle->cmd_erase_block
-                                                         : handle->cmd_erase_sector;
-        erase->step    = (handle->cmd_erase_block != 0U) ? SPIF_BLOCK_SIZE : handle->sector_size;
-        erase->timeout = (handle->cmd_erase_block != 0U) ? SPIF_TIMEOUT_BLOCK_MS
-                                                         : SPIF_TIMEOUT_SECTOR_MS;
-        erase->count   = handle->size / erase->step;
+        erase->command = (handle->priv.cmd_erase_block != 0U) ? handle->priv.cmd_erase_block
+                                                              : handle->priv.cmd_erase_sector;
+        erase->step    = (handle->priv.cmd_erase_block != 0U) ? SPIF_BLOCK_SIZE
+                                                              : handle->info.sector_size;
+        erase->timeout = (handle->priv.cmd_erase_block != 0U) ? SPIF_TIMEOUT_BLOCK_MS
+                                                              : SPIF_TIMEOUT_SECTOR_MS;
+        erase->count   = handle->info.size / erase->step;
     }
-    else if ((command == 0U) && (handle->sector_size >= unit))
+    else if ((command == 0U) && (handle->info.sector_size >= unit))
     {
         /* No command for this size, and it is smaller than a sector, so it
            cannot be erased on its own. */
@@ -1601,10 +1606,10 @@ static spif_err_t spif_plan(const spif_t *handle, uint8_t command, uint32_t numb
     {
         /* No command for this size, but it is made of whole sectors, so it
            goes a sector at a time. */
-        erase->command = handle->cmd_erase_sector;
-        erase->step    = handle->sector_size;
+        erase->command = handle->priv.cmd_erase_sector;
+        erase->step    = handle->info.sector_size;
         erase->timeout = SPIF_TIMEOUT_SECTOR_MS;
-        erase->count   = unit / handle->sector_size;
+        erase->count   = unit / handle->info.sector_size;
     }
     else
     {
@@ -1612,7 +1617,7 @@ static spif_err_t spif_plan(const spif_t *handle, uint8_t command, uint32_t numb
     }
 
     /* A number past the last one is refused before anything is sent. */
-    if ((err == SPIF_ERR_NONE) && (unit != 0U) && (number >= (handle->size / unit)))
+    if ((err == SPIF_ERR_NONE) && (unit != 0U) && (number >= (handle->info.size / unit)))
     {
         err = SPIF_ERR_RANGE;
     }
@@ -1635,7 +1640,7 @@ static uint32_t spif_chip_time(const spif_t *handle)
     /* The time allowed grows with the chip, a MB at a time, rounded up.
        HAL_MAX_DELAY is left as it is, for ever: multiplied, it would wrap
        round to a time, 0xFFFFFFF0 ms for a 16 MB chip. */
-    wait = ((handle->size + 0xFFFFFU) >> 20U) * SPIF_TIMEOUT_CHIP_PER_MB_MS;
+    wait = ((handle->info.size + 0xFFFFFU) >> 20U) * SPIF_TIMEOUT_CHIP_PER_MB_MS;
 #else
     (void)handle;
 #endif
@@ -1653,7 +1658,7 @@ static uint32_t spif_chip_time(const spif_t *handle)
 static spif_err_t spif_lock(spif_t *handle)
 {
     /* Without an RTOS osal takes nothing and this always succeeds. */
-    osal_err_t lock = osal_mutex_lock(&handle->mutex, SPIF_TIMEOUT_MUTEX_MS);
+    osal_err_t lock = osal_mutex_lock(&handle->priv.mutex, SPIF_TIMEOUT_MUTEX_MS);
     spif_err_t err  = SPIF_ERR_NONE;
 
     if (lock == OSAL_ERR_TIMEOUT)
@@ -1696,13 +1701,13 @@ static spif_err_t spif_page(spif_t *handle, uint32_t address, uint8_t *data, uin
     if (err == SPIF_ERR_NONE)
     {
         spif_select(handle, true);
-        err = spif_command(handle, handle->cmd_program, address, handle->address_bytes, 0U);
+        err = spif_command(handle, handle->priv.cmd_program, address, handle->priv.address_bytes, 0U);
     }
 
 #if (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
     if (err == SPIF_ERR_NONE)
     {
-        err = spif_hal_error(HAL_SPI_Transmit_DMA(handle->hspi, data, (uint16_t)len));
+        err = spif_hal_error(HAL_SPI_Transmit_DMA(handle->priv.hspi, data, (uint16_t)len));
     }
 #else
     if (err == SPIF_ERR_NONE)
@@ -1735,7 +1740,7 @@ static spif_err_t spif_erase_send(spif_t *handle, uint8_t command, uint32_t addr
     {
         spif_select(handle, true);
         err = spif_command(handle, command, address,
-                           (command == SPIF_CMD_ERASE_CHIP) ? 0U : handle->address_bytes, 0U);
+                           (command == SPIF_CMD_ERASE_CHIP) ? 0U : handle->priv.address_bytes, 0U);
         spif_select(handle, false);
     }
 
@@ -1757,18 +1762,18 @@ static spif_err_t spif_moved(spif_t *handle, uint32_t start)
 {
     spif_err_t err = SPIF_ERR_NONE;
 
-    if (HAL_SPI_GetState(handle->hspi) != HAL_SPI_STATE_READY)
+    if (HAL_SPI_GetState(handle->priv.hspi) != HAL_SPI_STATE_READY)
     {
         err = SPIF_ERR_BUSY;
 
         if (spif_remaining(start, SPIF_TIMEOUT_TRANSFER_MS) == 0U)
         {
             /* Stuck. Stopped, or the next transfer finds the SPI still busy. */
-            (void)HAL_SPI_Abort(handle->hspi);
+            (void)HAL_SPI_Abort(handle->priv.hspi);
             err = SPIF_ERR_TIMEOUT;
         }
     }
-    else if (HAL_SPI_GetError(handle->hspi) != HAL_SPI_ERROR_NONE)
+    else if (HAL_SPI_GetError(handle->priv.hspi) != HAL_SPI_ERROR_NONE)
     {
         /* Finished is not the same as finished well. */
         err = SPIF_ERR_SPI;
@@ -1891,31 +1896,31 @@ static uint32_t spif_size_bytes(const uint8_t *id)
  */
 static void spif_pick_commands(spif_t *handle, const uint8_t *id, uint32_t size)
 {
-    uint8_t maker = handle->manufacturer;
-    uint8_t type  = handle->memory_type;
+    uint8_t maker = handle->info.manufacturer;
+    uint8_t type  = handle->info.memory_type;
 
     /* What nearly every chip takes: 4 KB sectors, and 3 address bytes up to
        16 MB, 4 above it. */
-    handle->family            = SPIF_FAMILY_STANDARD;
-    handle->sector_size       = SPIF_SECTOR_4K;
-    handle->address_bytes     = (size > SPIF_3BYTE_LIMIT) ? 4U : 3U;
-    handle->cmd_read          = SPIF_CMD_FAST_READ;
-    handle->cmd_program       = SPIF_CMD_PROGRAM;
-    handle->cmd_erase_sector  = SPIF_CMD_ERASE_SECTOR;
-    handle->cmd_erase_block32 = SPIF_CMD_ERASE_BLOCK32;
-    handle->cmd_erase_block   = SPIF_CMD_ERASE_BLOCK;
+    handle->priv.family            = SPIF_FAMILY_STANDARD;
+    handle->info.sector_size       = SPIF_SECTOR_4K;
+    handle->priv.address_bytes     = (size > SPIF_3BYTE_LIMIT) ? 4U : 3U;
+    handle->priv.cmd_read          = SPIF_CMD_FAST_READ;
+    handle->priv.cmd_program       = SPIF_CMD_PROGRAM;
+    handle->priv.cmd_erase_sector  = SPIF_CMD_ERASE_SECTOR;
+    handle->priv.cmd_erase_block32 = SPIF_CMD_ERASE_BLOCK32;
+    handle->priv.cmd_erase_block   = SPIF_CMD_ERASE_BLOCK;
 
     if ((maker == SPIF_MANUFACTURER_MICRON) && ((type == 0xBAU) || (type == 0xBBU)))
     {
         /* Micron N25Q and MT25Q report busy, and a refused command, in a flag
            status register that also covers every die of a stacked chip. */
-        handle->family = SPIF_FAMILY_MICRON;
+        handle->priv.family = SPIF_FAMILY_MICRON;
     }
     else if ((maker == SPIF_MANUFACTURER_MICRON) && (type == 0x20U))
     {
         /* The old ST M25P has no 4 KB erase: its sectors are 64 KB, 32 KB on
            the M25P10 and 256 KB on the M25P128. */
-        handle->sector_size = (id[2] == 0x11U) ? SPIF_SECTOR_32K
+        handle->info.sector_size = (id[2] == 0x11U) ? SPIF_SECTOR_32K
                             : ((id[2] == 0x18U) ? SPIF_SECTOR_256K : SPIF_SECTOR_64K);
     }
     else if ((maker == SPIF_MANUFACTURER_SPANSION) && ((type == 0x02U) || (type == 0x20U)))
@@ -1923,17 +1928,17 @@ static void spif_pick_commands(spif_t *handle, const uint8_t *id, uint32_t size)
         /* Spansion FL-S, FL-P and SL have 64 KB or 256 KB sectors, which the
            fourth and fifth extra ID bytes tell apart. Their 4 KB parameter
            sectors cover only 128 KB of the chip, so they are not used. */
-        handle->family      = SPIF_FAMILY_SPANSION;
-        handle->sector_size = ((id[4] == 0x00U) && ((id[3] == 0x4DU) || (id[3] == 0x03U)) &&
-                               (size >= SPIF_3BYTE_LIMIT)) ? SPIF_SECTOR_256K : SPIF_SECTOR_64K;
+        handle->priv.family      = SPIF_FAMILY_SPANSION;
+        handle->info.sector_size = ((id[4] == 0x00U) && ((id[3] == 0x4DU) || (id[3] == 0x03U)) &&
+                                    (size >= SPIF_3BYTE_LIMIT)) ? SPIF_SECTOR_256K : SPIF_SECTOR_64K;
     }
     else if (maker == SPIF_MANUFACTURER_SST)
     {
         /* Only SST26 gets this far. It has no 32 KB erase, and its 64 KB erase
            clears 8 KB or 32 KB near the two ends, so both go a sector at a time. */
-        handle->family            = SPIF_FAMILY_SST26;
-        handle->cmd_erase_block32 = 0U;
-        handle->cmd_erase_block   = 0U;
+        handle->priv.family            = SPIF_FAMILY_SST26;
+        handle->priv.cmd_erase_block32 = 0U;
+        handle->priv.cmd_erase_block   = 0U;
     }
     else if (((maker == SPIF_MANUFACTURER_ATMEL) && ((type & 0xE0U) == 0x40U) && (id[2] < 0x11U)) ||
              ((maker == SPIF_MANUFACTURER_ESMT) && (type == 0x20U)))
@@ -1941,34 +1946,35 @@ static void spif_pick_commands(spif_t *handle, const uint8_t *id, uint32_t size)
         /* AT25DF, AT25FF and the ESMT F25L lock themselves at power up. The
            AT25SL321 shares the AT25DF's family bits, but gives its size the
            usual way and works like a Winbond. */
-        handle->family = SPIF_FAMILY_UNPROTECT;
+        handle->priv.family = SPIF_FAMILY_UNPROTECT;
     }
     else
     {
         /* Everything like Winbond. */
     }
 
-    if (handle->sector_size != SPIF_SECTOR_4K)
+    if (handle->info.sector_size != SPIF_SECTOR_4K)
     {
         /* The 64 KB erase command erases one of these big sectors, whatever
            its size, and is the 32 KB or 64 KB erase only when that is the size. */
-        handle->cmd_erase_sector  = SPIF_CMD_ERASE_BLOCK;
-        handle->cmd_erase_block32 = (handle->sector_size == SPIF_SECTOR_32K) ? SPIF_CMD_ERASE_BLOCK
-                                                                             : 0U;
-        handle->cmd_erase_block   = (handle->sector_size == SPIF_SECTOR_64K) ? SPIF_CMD_ERASE_BLOCK
-                                                                             : 0U;
+        handle->priv.cmd_erase_sector  = SPIF_CMD_ERASE_BLOCK;
+        handle->priv.cmd_erase_block32 = (handle->info.sector_size == SPIF_SECTOR_32K)
+                                         ? SPIF_CMD_ERASE_BLOCK : 0U;
+        handle->priv.cmd_erase_block   = (handle->info.sector_size == SPIF_SECTOR_64K)
+                                         ? SPIF_CMD_ERASE_BLOCK : 0U;
     }
 
-    if ((handle->address_bytes == 4U) && (maker == SPIF_MANUFACTURER_SPANSION))
+    if ((handle->priv.address_bytes == 4U) && (maker == SPIF_MANUFACTURER_SPANSION))
     {
         /* Spansion has no 4 byte mode, but commands of its own that always
            take four bytes. It has no 32 KB erase among them. */
-        handle->cmd_read          = SPIF_CMD_FAST_READ_4B;
-        handle->cmd_program       = SPIF_CMD_PROGRAM_4B;
-        handle->cmd_erase_sector  = (handle->sector_size == SPIF_SECTOR_4K)
+        handle->priv.cmd_read          = SPIF_CMD_FAST_READ_4B;
+        handle->priv.cmd_program       = SPIF_CMD_PROGRAM_4B;
+        handle->priv.cmd_erase_sector  = (handle->info.sector_size == SPIF_SECTOR_4K)
                                         ? SPIF_CMD_ERASE_SECTOR_4B : SPIF_CMD_ERASE_BLOCK_4B;
-        handle->cmd_erase_block32 = 0U;
-        handle->cmd_erase_block   = (handle->cmd_erase_block != 0U) ? SPIF_CMD_ERASE_BLOCK_4B : 0U;
+        handle->priv.cmd_erase_block32 = 0U;
+        handle->priv.cmd_erase_block   = (handle->priv.cmd_erase_block != 0U)
+                                         ? SPIF_CMD_ERASE_BLOCK_4B : 0U;
     }
 }
 
@@ -1986,7 +1992,7 @@ static spif_err_t spif_unlock(spif_t *handle)
     uint8_t    mask  = SPIF_STATUS_BP;
     uint8_t    i     = 0U;
 
-    if (handle->family == SPIF_FAMILY_SST26)
+    if (handle->priv.family == SPIF_FAMILY_SST26)
     {
         /* Locked at every power up. One command unlocks the whole chip, all
            but blocks locked for ever, which the configuration register tells
@@ -2010,7 +2016,7 @@ static spif_err_t spif_unlock(spif_t *handle)
     }
     else
     {
-        if (handle->family == SPIF_FAMILY_UNPROTECT)
+        if (handle->priv.family == SPIF_FAMILY_UNPROTECT)
         {
             /* Locked at every power up. Writing 00h to the status register
                unlocks it. Twice: on an AT25DF whose protection is itself
@@ -2035,22 +2041,22 @@ static spif_err_t spif_unlock(spif_t *handle)
 
             /* An AT25DF reports its sectors in bits 2 and 3. Bit 4 there is the
                WP pin, high in normal use. */
-            if (handle->manufacturer == SPIF_MANUFACTURER_ATMEL)
+            if (handle->info.manufacturer == SPIF_MANUFACTURER_ATMEL)
             {
                 mask = SPIF_STATUS_SWP;
             }
         }
-        else if ((handle->manufacturer == SPIF_MANUFACTURER_MACRONIX) ||
-                 (handle->manufacturer == SPIF_MANUFACTURER_ISSI) ||
-                 ((handle->manufacturer == SPIF_MANUFACTURER_WINBOND) &&
-                  (handle->address_bytes == 4U)))
+        else if ((handle->info.manufacturer == SPIF_MANUFACTURER_MACRONIX) ||
+                 (handle->info.manufacturer == SPIF_MANUFACTURER_ISSI) ||
+                 ((handle->info.manufacturer == SPIF_MANUFACTURER_WINBOND) &&
+                  (handle->priv.address_bytes == 4U)))
         {
             /* A fourth bit, which protects a part of the chip alone. On a
                Winbond up to 16 MB that bit only says which end BP0 to BP2
                count from, and protects nothing without them. */
             mask |= SPIF_STATUS_BP3_BIT5;
         }
-        else if (handle->family == SPIF_FAMILY_MICRON)
+        else if (handle->priv.family == SPIF_FAMILY_MICRON)
         {
             mask |= SPIF_STATUS_BP3_BIT6;
         }
@@ -2072,8 +2078,8 @@ static spif_err_t spif_unlock(spif_t *handle)
 
         /* CMP turns a Winbond's protection round, so with no BP bit set the
            whole chip is protected. The W25X, below type 40h, has no status 2. */
-        if ((err == SPIF_ERR_NONE) && (handle->manufacturer == SPIF_MANUFACTURER_WINBOND) &&
-            (handle->memory_type >= 0x40U))
+        if ((err == SPIF_ERR_NONE) && (handle->info.manufacturer == SPIF_MANUFACTURER_WINBOND) &&
+            (handle->info.memory_type >= 0x40U))
         {
             err = spif_register(handle, SPIF_CMD_READ_STATUS_2, &value);
 
@@ -2107,24 +2113,24 @@ static bool spif_id_command(const spif_t *handle, uint8_t *command, uint32_t *ad
        so four zero bytes, five in 4 byte address mode, then the ID. */
     *command       = SPIF_CMD_UNIQUE_ID;
     *address       = 0U;
-    *address_bytes = handle->address_bytes;
+    *address_bytes = handle->priv.address_bytes;
     *dummy_bytes   = 1U;
 
-    if (handle->family == SPIF_FAMILY_SPANSION)
+    if (handle->priv.family == SPIF_FAMILY_SPANSION)
     {
         /* A random number set at the factory, at the start of the OTP area,
            read with three address bytes whatever the size of the chip. */
         *address_bytes = 3U;
     }
-    else if (handle->family == SPIF_FAMILY_SST26)
+    else if (handle->priv.family == SPIF_FAMILY_SST26)
     {
         /* The first eight bytes of the Security ID, set at the factory, after
            two address bytes and a dummy. */
         *command       = SPIF_CMD_SECURITY_ID;
         *address_bytes = 2U;
     }
-    else if ((handle->family == SPIF_FAMILY_UNPROTECT) &&
-             (handle->manufacturer == SPIF_MANUFACTURER_ATMEL))
+    else if ((handle->priv.family == SPIF_FAMILY_UNPROTECT) &&
+             (handle->info.manufacturer == SPIF_MANUFACTURER_ATMEL))
     {
         /* The OTP security register of an AT25DF, whose second half, from
            byte 64, is set at the factory. Two dummy bytes. */
@@ -2155,8 +2161,8 @@ static bool spif_id_command(const spif_t *handle, uint8_t *command, uint32_t *ad
  */
 static bool spif_winbond_id(const spif_t *handle)
 {
-    uint8_t maker = handle->manufacturer;
-    uint8_t type  = handle->memory_type;
+    uint8_t maker = handle->info.manufacturer;
+    uint8_t type  = handle->info.memory_type;
 
     /* XMC shares Micron's maker ID, and Spansion's FL1-K is made by Winbond. */
     return (maker == SPIF_MANUFACTURER_WINBOND) || (maker == SPIF_MANUFACTURER_GIGADEVICE) ||
@@ -2296,9 +2302,9 @@ static spif_err_t spif_transfer(spif_t *handle, uint8_t *data, size_t len, bool 
         }
 
         /* Each piece gets the time spif_config.h allows a transfer. */
-        status = receive ? HAL_SPI_Receive(handle->hspi, &data[done], (uint16_t)chunk,
+        status = receive ? HAL_SPI_Receive(handle->priv.hspi, &data[done], (uint16_t)chunk,
                                            SPIF_TIMEOUT_TRANSFER_MS)
-                         : HAL_SPI_Transmit(handle->hspi, &data[done], (uint16_t)chunk,
+                         : HAL_SPI_Transmit(handle->priv.hspi, &data[done], (uint16_t)chunk,
                                             SPIF_TIMEOUT_TRANSFER_MS);
         err    = spif_hal_error(status);
         done  += chunk;
@@ -2324,7 +2330,7 @@ static spif_err_t spif_busy(spif_t *handle, bool *busy)
 
     *busy = false;
 
-    if (handle->family == SPIF_FAMILY_MICRON)
+    if (handle->priv.family == SPIF_FAMILY_MICRON)
     {
         /* Micron's flag status register covers every die, and says when the
            chip refused or failed. */
@@ -2358,7 +2364,7 @@ static spif_err_t spif_busy(spif_t *handle, bool *busy)
                 err = spif_register(handle, SPIF_CMD_READ_STATUS, &value);
             }
 
-            if ((err == SPIF_ERR_NONE) && (handle->family == SPIF_FAMILY_SPANSION) &&
+            if ((err == SPIF_ERR_NONE) && (handle->priv.family == SPIF_FAMILY_SPANSION) &&
                 ((value & SPIF_STATUS_ERRORS) != 0U))
             {
                 /* Refused, and busy until told the error has been seen. */
@@ -2414,9 +2420,10 @@ static uint32_t spif_dice(const spif_t *handle)
 {
     uint32_t dice = 1U;
 
-    if ((handle->manufacturer == SPIF_MANUFACTURER_WINBOND) && (handle->size > SPIF_DIE_SIZE))
+    if ((handle->info.manufacturer == SPIF_MANUFACTURER_WINBOND) &&
+        (handle->info.size > SPIF_DIE_SIZE))
     {
-        dice = handle->size / SPIF_DIE_SIZE;
+        dice = handle->info.size / SPIF_DIE_SIZE;
     }
 
     return dice;
@@ -2486,5 +2493,6 @@ static uint32_t spif_remaining(uint32_t start, uint32_t timeout_ms)
  */
 static void spif_select(const spif_t *handle, bool select)
 {
-    HAL_GPIO_WritePin(handle->cs_port, handle->cs_pin, select ? GPIO_PIN_RESET : GPIO_PIN_SET);
+    HAL_GPIO_WritePin(handle->priv.cs_port, handle->priv.cs_pin,
+                      select ? GPIO_PIN_RESET : GPIO_PIN_SET);
 }

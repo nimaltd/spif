@@ -729,10 +729,10 @@ void test_init_reads_the_size_from_the_chip(void)
     {
         TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, codes[i]),
                                       "a real size was refused");
-        TEST_ASSERT_EQUAL_HEX32(chip_size_of(codes[i]), flash.size);
-        TEST_ASSERT_EQUAL_HEX32(KB4, flash.sector_size);
-        TEST_ASSERT_EQUAL_HEX8(SPIF_MANUFACTURER_WINBOND, flash.manufacturer);
-        TEST_ASSERT_EQUAL_HEX8(0x40U, flash.memory_type);
+        TEST_ASSERT_EQUAL_HEX32(chip_size_of(codes[i]), flash.info.size);
+        TEST_ASSERT_EQUAL_HEX32(KB4, flash.info.sector_size);
+        TEST_ASSERT_EQUAL_HEX8(SPIF_MANUFACTURER_WINBOND, flash.info.manufacturer);
+        TEST_ASSERT_EQUAL_HEX8(0x40U, flash.info.memory_type);
     }
 }
 
@@ -773,7 +773,7 @@ void test_other_size_codes_are_read(void)
                                       init_kind(chips[i].kind, chips[i].maker, chips[i].type,
                                                 chips[i].capacity, chips[i].size),
                                       "a real chip was refused");
-        TEST_ASSERT_EQUAL_HEX32(chips[i].size, flash.size);
+        TEST_ASSERT_EQUAL_HEX32(chips[i].size, flash.info.size);
     }
 }
 
@@ -802,7 +802,7 @@ void test_a_chip_not_known_is_refused(void)
         TEST_ASSERT_EQUAL_INT(SPIF_ERR_CHIP,
                               init_kind(KIND_WINBOND, ids[i][0], ids[i][1], ids[i][2], 0x100000UL));
         TEST_ASSERT_EQUAL_INT_MESSAGE(0, mutex_creates, "a mutex made for a chip not found");
-        TEST_ASSERT_EQUAL_HEX8_MESSAGE(ids[i][0], flash.manufacturer,
+        TEST_ASSERT_EQUAL_HEX8_MESSAGE(ids[i][0], flash.info.manufacturer,
                                        "what the chip sent was not kept");
         TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, read_all(0U, readback, 1U));
     }
@@ -817,7 +817,7 @@ void test_no_chip_is_reported(void)
     chip.present = false;
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_CHIP, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
-    TEST_ASSERT_EQUAL_HEX8(0xFFU, flash.manufacturer);
+    TEST_ASSERT_EQUAL_HEX8(0xFFU, flash.info.manufacturer);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, write_all(0U, pattern, 1U));
 }
 
@@ -860,7 +860,7 @@ void test_init_lets_go_of_a_chip_left_selected(void)
     chip.cs_low = true;
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
-    TEST_ASSERT_EQUAL_HEX32(0x1000000U, flash.size);
+    TEST_ASSERT_EQUAL_HEX32(0x1000000U, flash.info.size);
 }
 
 /*****************************************************************************************************/
@@ -911,7 +911,7 @@ void test_init_wakes_the_chip_first(void)
 void test_up_to_16mb_uses_3_byte_addresses(void)
 {
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
-    TEST_ASSERT_EQUAL_UINT8(3U, flash.address_bytes);
+    TEST_ASSERT_EQUAL_UINT8(3U, flash.priv.address_bytes);
     TEST_ASSERT_FALSE_MESSAGE(chip.mode_4byte, "a 16 MB chip was switched to 4 byte addresses");
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, write_all(0xFFFF00U, pattern, 256U));
@@ -934,7 +934,7 @@ void test_over_16mb_is_switched_to_4_byte_addresses(void)
     counts_clear();
 
     TEST_ASSERT_TRUE(chip.mode_4byte);
-    TEST_ASSERT_EQUAL_UINT8(4U, flash.address_bytes);
+    TEST_ASSERT_EQUAL_UINT8(4U, flash.priv.address_bytes);
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, erase_sector(0x1800U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, write_all(0x1800010U, pattern, 300U));
@@ -994,7 +994,7 @@ void test_init_makes_one_mutex(void)
 {
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
     TEST_ASSERT_EQUAL_INT(1, mutex_creates);
-    TEST_ASSERT_EQUAL_PTR(&flash.mutex, mutex_created_at);
+    TEST_ASSERT_EQUAL_PTR(&flash.priv.mutex, mutex_created_at);
 }
 
 /*****************************************************************************************************/
@@ -1063,7 +1063,7 @@ void test_write_protection_is_reported(void)
     memcpy(chip_mem, pattern, 64U);
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_PROTECTED, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
-    TEST_ASSERT_EQUAL_HEX32(0x1000000U, flash.size);
+    TEST_ASSERT_EQUAL_HEX32(0x1000000U, flash.info.size);
     TEST_ASSERT_EQUAL_INT(1, mutex_creates);
     counts_clear();
 
@@ -1336,7 +1336,7 @@ void test_spansion_fl_s_erases_its_own_sectors(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
     counts_clear();
 
-    TEST_ASSERT_EQUAL_HEX32(KB64, flash.sector_size);
+    TEST_ASSERT_EQUAL_HEX32(KB64, flash.info.sector_size);
     memset(chip_mem, 0x00, 4U * KB64);
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, erase_sector(2U));
@@ -1369,7 +1369,7 @@ void test_spansion_256kb_sectors(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
     counts_clear();
 
-    TEST_ASSERT_EQUAL_HEX32(KB256, flash.sector_size);
+    TEST_ASSERT_EQUAL_HEX32(KB256, flash.info.sector_size);
     memset(chip_mem, 0x00, 3U * KB256);
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, erase_sector(1U));
@@ -1419,7 +1419,7 @@ void test_older_spansion_ids_give_their_sector_size(void)
         mutex_created_at    = NULL;
 
         TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
-        TEST_ASSERT_EQUAL_HEX32(chips[i].sector, flash.sector_size);
+        TEST_ASSERT_EQUAL_HEX32(chips[i].sector, flash.info.sector_size);
     }
 }
 
@@ -1434,7 +1434,7 @@ void test_an_old_m25p_erases_its_own_sectors(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
     counts_clear();
 
-    TEST_ASSERT_EQUAL_HEX32(KB64, flash.sector_size);
+    TEST_ASSERT_EQUAL_HEX32(KB64, flash.info.sector_size);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, erase_sector(5U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, erase_block(6U));
     TEST_ASSERT_EQUAL_INT(2, chip.count[0xD8]);
@@ -1447,7 +1447,7 @@ void test_an_old_m25p_erases_its_own_sectors(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
     counts_clear();
 
-    TEST_ASSERT_EQUAL_HEX32(KB32, flash.sector_size);
+    TEST_ASSERT_EQUAL_HEX32(KB32, flash.info.sector_size);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, erase_block32(3U));
     TEST_ASSERT_EQUAL_INT(1, chip.count[0xD8]);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, erase_block(1U));
@@ -1456,7 +1456,7 @@ void test_an_old_m25p_erases_its_own_sectors(void)
     /* The M25P128 has 256 KB sectors. */
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_kind(KIND_M25P, SPIF_MANUFACTURER_MICRON, 0x20U,
                                                    0x18U, 0x1000000UL));
-    TEST_ASSERT_EQUAL_HEX32(KB256, flash.sector_size);
+    TEST_ASSERT_EQUAL_HEX32(KB256, flash.info.sector_size);
 }
 
 /*****************************************************************************************************/
@@ -1647,9 +1647,9 @@ void test_past_the_end_is_refused(void)
 {
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
 
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, read_all(flash.size - 1U, readback, 2U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, read_all(flash.size, readback, 1U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, write_all(flash.size - 1U, pattern, 2U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, read_all(flash.info.size - 1U, readback, 2U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, read_all(flash.info.size, readback, 1U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, write_all(flash.info.size - 1U, pattern, 2U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, read_all(0xFFFFFFFFU, readback, 2U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, read_all(16U, readback, SIZE_MAX));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, write_all(16U, pattern, SIZE_MAX - 8U));
@@ -1664,8 +1664,8 @@ void test_the_last_byte_is_in_range(void)
 {
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
 
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, write_all(flash.size - 1U, pattern, 1U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, read_all(flash.size - 1U, readback, 1U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, write_all(flash.info.size - 1U, pattern, 1U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, read_all(flash.info.size - 1U, readback, 1U));
     TEST_ASSERT_EQUAL_UINT8(pattern[0], readback[0]);
 }
 
@@ -1679,8 +1679,8 @@ void test_zero_bytes_does_nothing(void)
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read(&flash, 0U, readback, 0U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_write(&flash, 0U, pattern, 0U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read(&flash, flash.size, readback, 0U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_write(&flash, flash.size, pattern, 0U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read(&flash, flash.info.size, readback, 0U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_write(&flash, flash.info.size, pattern, 0U));
     TEST_ASSERT_FALSE_MESSAGE(job_running(), "nothing should be running");
     TEST_ASSERT_EQUAL_INT(0, chip.transfers);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, mutex_takes, "nothing to do still took the mutex");
@@ -1913,11 +1913,11 @@ void test_an_erase_past_the_end_is_refused(void)
 void test_a_chip_erase_clears_everything(void)
 {
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
-    memset(chip_mem, 0x00, flash.size);
+    memset(chip_mem, 0x00, flash.info.size);
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, erase_chip());
     TEST_ASSERT_EQUAL_HEX8(0xFFU, chip_mem[0]);
-    TEST_ASSERT_EQUAL_HEX8(0xFFU, chip_mem[flash.size - 1U]);
+    TEST_ASSERT_EQUAL_HEX8(0xFFU, chip_mem[flash.info.size - 1U]);
     TEST_ASSERT_EQUAL_INT(1, chip.count[0xC7]);
 }
 
@@ -2069,11 +2069,11 @@ void test_hal_max_delay_outlasts_the_tick(void)
     /* On to the start of a millisecond, so the few microseconds each status
        read takes never carry the tick past the one being checked. */
     now_us       += 1000U - (now_us % 1000U);
-    tick_jump_ms += (HAL_MAX_DELAY - 2U) - (HAL_GetTick() - flash.job_start);
+    tick_jump_ms += (HAL_MAX_DELAY - 2U) - (HAL_GetTick() - flash.priv.job_start);
 
     for (i = 0U; i < 5U; i++)
     {
-        TEST_ASSERT_EQUAL_HEX32(HAL_MAX_DELAY - 2U + i, HAL_GetTick() - flash.job_start);
+        TEST_ASSERT_EQUAL_HEX32(HAL_MAX_DELAY - 2U + i, HAL_GetTick() - flash.priv.job_start);
         TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_BUSY, spif_process(&flash),
                                       "timed out, where HAL_MAX_DELAY waits for ever");
         osal_delay_ms(1U);
@@ -2099,7 +2099,7 @@ void test_hal_max_delay_per_mb_is_not_multiplied(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_erase_chip_nb(&flash));
-    TEST_ASSERT_EQUAL_HEX32(HAL_MAX_DELAY, flash.job_timeout);
+    TEST_ASSERT_EQUAL_HEX32(HAL_MAX_DELAY, flash.priv.job_timeout);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, finish_job());
 }
 #endif
@@ -2213,11 +2213,11 @@ void test_a_call_while_a_job_runs_is_refused(void)
     transfers = chip.transfers;
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_read_nb(&flash, 0U, readback, 4U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, flash.job_result);
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, flash.priv.job_result);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_write_nb(&flash, 0U, pattern, 4U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, flash.job_result);
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, flash.priv.job_result);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_erase_sector_nb(&flash, 2U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, flash.job_result);
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, flash.priv.job_result);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_erase_block32_nb(&flash, 2U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_erase_block_nb(&flash, 2U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_erase_chip_nb(&flash));
@@ -2242,7 +2242,7 @@ void test_process_reports_a_refused_call(void)
     /* Each refused call comes after one that worked, so its result cannot
        be left over from the call before. */
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, read_all(0U, readback, 4U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_write_nb(&flash, flash.size, pattern, 1U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_write_nb(&flash, flash.info.size, pattern, 1U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_process(&flash));
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, read_all(0U, readback, 4U));
@@ -2250,7 +2250,7 @@ void test_process_reports_a_refused_call(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_process(&flash));
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, write_all(0U, pattern, 4U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_read_nb(&flash, flash.size, readback, 1U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_read_nb(&flash, flash.info.size, readback, 1U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_process(&flash));
     TEST_ASSERT_EQUAL_INT(0, chip.erases);
 }
@@ -2324,8 +2324,8 @@ void test_a_call_that_waits_reports_a_refused_call(void)
 {
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
 
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_read(&flash, flash.size, readback, 1U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_write(&flash, flash.size, pattern, 1U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_read(&flash, flash.info.size, readback, 1U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_write(&flash, flash.info.size, pattern, 1U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_erase_sector(&flash, 4096U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_erase_block32(&flash, 512U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_erase_block(&flash, 256U));
@@ -2416,8 +2416,8 @@ void test_every_command_on_every_chip(void)
                     break;
 
                 case 1:
-                    address = flash.sector_size;
-                    len     = flash.sector_size;
+                    address = flash.info.sector_size;
+                    len     = flash.info.sector_size;
                     break;
 
                 case 2:

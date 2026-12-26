@@ -256,7 +256,7 @@ int main(void)
 }
 ```
 
-`flash.size` then holds the size of the chip in bytes, `flash.sector_size` the size of a sector, and `flash.manufacturer` its maker, one of the `SPIF_MANUFACTURER_` values.
+`flash.info.size` then holds the size of the chip in bytes, `flash.info.sector_size` the size of a sector, and `flash.info.manufacturer` its maker, one of the `SPIF_MANUFACTURER_` values.
 
 `spif_read()`, `spif_write()` and the erases return once done, and say how it went: `SPIF_ERR_NONE` when it worked, which is 0. So check for it by name: `if (spif_write(...))` would mean "if it failed". The same code works in both modes. To get on with other work while the chip erases or writes, set `SPIF_MODE_NON_BLOCKING` and use the `_nb` calls, as [below](#jobs-spif_mode_non_blocking).
 
@@ -272,7 +272,7 @@ spif_erase_block(&flash, SPIF_ADDRESS_TO_BLOCK(0x12345));            /* block 1,
 spif_write(&flash, SPIF_SECTOR_TO_ADDRESS(&flash, 0x12), data, 16);  /* at 0x12000                    */
 ```
 
-A sector is 4 KB on nearly every chip, and 64 KB or 256 KB on a Spansion FL-S or an old M25P, so the two sector macros take the handle and use its `sector_size`. On a chip with 256 KB sectors the same address is in sector 0.
+A sector is 4 KB on nearly every chip, and 64 KB or 256 KB on a Spansion FL-S or an old M25P, so the two sector macros take the handle and use its `info.sector_size`. On a chip with 256 KB sectors the same address is in sector 0.
 
 To change a few bytes and keep the rest of a sector, read the sector into RAM, change it there, erase the sector and write it back. That needs a sector of RAM and wears the sector a little each time, which is why a file system is the usual answer.
 
@@ -449,7 +449,7 @@ A common trap is USB mass storage: CubeMX's USB device library calls `STORAGE_Re
 | `spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_port, uint16_t cs_pin)` | Set up a handle for one chip, find the chip and read its size. Call it once per handle |
 | `spif_err_t spif_read(spif_t *handle, uint32_t address, uint8_t *data, size_t len)` | Read `len` bytes from `address`, and return once they are in |
 | `spif_err_t spif_write(spif_t *handle, uint32_t address, const uint8_t *data, size_t len)` | Write `len` bytes to `address`, erased beforehand, and return once stored |
-| `spif_err_t spif_erase_sector(spif_t *handle, uint32_t sector)` | Erase sector number `sector`, `sector_size` bytes, and return once erased |
+| `spif_err_t spif_erase_sector(spif_t *handle, uint32_t sector)` | Erase sector number `sector`, `info.sector_size` bytes, and return once erased |
 | `spif_err_t spif_erase_block32(spif_t *handle, uint32_t block32)` | Erase 32 KB block number `block32`, and return once erased |
 | `spif_err_t spif_erase_block(spif_t *handle, uint32_t block)` | Erase 64 KB block number `block`, and return once erased |
 | `spif_err_t spif_erase_chip(spif_t *handle)` | Erase the whole chip, and return once erased |
@@ -571,7 +571,7 @@ You also no longer need CubeMX's "Generate peripheral initialization as a pair o
 
 ## 🛠️ Troubleshooting
 
-**`spif_init()` returns `SPIF_ERR_CHIP`.** The chip's answer to the JEDEC ID command is in `flash.manufacturer` and `flash.memory_type`. Both `0xFF`, or both `0x00`, means nothing answered: check MISO and MOSI are not swapped, the chip select pin, the supply, the SPI mode (0 or 3), and that WP and HOLD are tied high. A real maker there, such as `0xBF` with `0x25` for an SST25, means a chip spif does not support.
+**`spif_init()` returns `SPIF_ERR_CHIP`.** The chip's answer to the JEDEC ID command is in `flash.info.manufacturer` and `flash.info.memory_type`. Both `0xFF`, or both `0x00`, means nothing answered: check MISO and MOSI are not swapped, the chip select pin, the supply, the SPI mode (0 or 3), and that WP and HOLD are tied high. A real maker there, such as `0xBF` with `0x25` for an SST25, means a chip spif does not support.
 
 **`spif_init()` returns `SPIF_ERR_TIMEOUT`.** The chip is still busy, most often with a chip erase that an MCU reset did not stop. `spif_init()` waits `SPIF_TIMEOUT_BLOCK_MS`, enough for any sector or block. Call it again until the chip has finished.
 
@@ -579,7 +579,7 @@ You also no longer need CubeMX's "Generate peripheral initialization as a pair o
 
 **Data reads back wrong after a write.** The sector was not erased first. See [Erase before you write](#erase-before-you-write).
 
-**`SPIF_ERR_INVALID` from an erase.** The chip's sectors are bigger than what was asked: a Spansion FL-S or an old M25P has no 4 KB erase, and the ones with 256 KB sectors no 64 KB one either. Check `flash.sector_size`.
+**`SPIF_ERR_INVALID` from an erase.** The chip's sectors are bigger than what was asked: a Spansion FL-S or an old M25P has no 4 KB erase, and the ones with 256 KB sectors no 64 KB one either. Check `flash.info.sector_size`.
 
 **With DMA, every read or write ends in `SPIF_ERR_TIMEOUT`.** The DMA never finished, almost always because the SPI global interrupt is off. Check the [DMA setup](#dma).
 

@@ -85,14 +85,14 @@ spif_err_t spif_lfs_init(spif_lfs_t *handle, spif_t *flash)
         /* A chip spif_init() did not accept has a size of 0. A cache that does
            not divide a sector evenly is one littlefs cannot use, and with its
            asserts off, as lfs_defines.h ships, nothing else would say so. */
-        if ((flash->size == 0U) || ((flash->sector_size % SPIF_LFS_CACHE_SIZE) != 0U))
+        if ((flash->info.size == 0U) || ((flash->info.sector_size % SPIF_LFS_CACHE_SIZE) != 0U))
         {
             break;
         }
 
         /* Every field this does not set is 0, which is littlefs's default. */
         (void)memset(handle, 0, sizeof(*handle));
-        handle->flash = flash;
+        handle->priv.flash = flash;
 
         /* How littlefs reaches the chip. Each call brings context back, so two
            chips can each have a file system of their own. */
@@ -104,8 +104,8 @@ spif_err_t spif_lfs_init(spif_lfs_t *handle, spif_t *flash)
 
         /* A block is one sector, the smallest part the chip erases, so the
            file system fills the chip whatever its size. */
-        handle->cfg.block_size  = flash->sector_size;
-        handle->cfg.block_count = flash->size / flash->sector_size;
+        handle->cfg.block_size  = flash->info.sector_size;
+        handle->cfg.block_count = flash->info.size / flash->info.sector_size;
 
         /* littlefs writes a whole cache at a time, so its program size is the
            cache. A NOR chip takes any length, and spif splits one at a page
@@ -119,9 +119,9 @@ spif_err_t spif_lfs_init(spif_lfs_t *handle, spif_t *flash)
         /* The caches live in this handle, so mounting takes nothing from the
            heap. A file still takes its own cache from lfs_file_open(), or the
            buffer given to lfs_file_opencfg(). */
-        handle->cfg.read_buffer      = handle->read_buffer;
-        handle->cfg.prog_buffer      = handle->prog_buffer;
-        handle->cfg.lookahead_buffer = handle->lookahead_buffer;
+        handle->cfg.read_buffer      = handle->priv.read_buffer;
+        handle->cfg.prog_buffer      = handle->priv.prog_buffer;
+        handle->cfg.lookahead_buffer = handle->priv.lookahead_buffer;
 
         err = SPIF_ERR_NONE;
 
@@ -132,7 +132,7 @@ spif_err_t spif_lfs_init(spif_lfs_t *handle, spif_t *flash)
         handle->cfg.lock   = spif_lfs_lock;
         handle->cfg.unlock = spif_lfs_unlock;
 
-        if (osal_mutex_create(&handle->mutex) != OSAL_ERR_NONE)
+        if (osal_mutex_create(&handle->priv.mutex) != OSAL_ERR_NONE)
         {
             err = SPIF_ERR_MUTEX;
         }
@@ -166,7 +166,7 @@ static int spif_lfs_read(const struct lfs_config *c, lfs_block_t block, lfs_off_
     spif_lfs_t *handle = (spif_lfs_t *)c->context;
     uint32_t   address = (block * c->block_size) + off;
 
-    return spif_lfs_error(spif_read(handle->flash, address, (uint8_t *)buffer, size));
+    return spif_lfs_error(spif_read(handle->priv.flash, address, (uint8_t *)buffer, size));
 }
 
 /*****************************************************************************************************/
@@ -186,7 +186,7 @@ static int spif_lfs_prog(const struct lfs_config *c, lfs_block_t block, lfs_off_
     spif_lfs_t *handle = (spif_lfs_t *)c->context;
     uint32_t   address = (block * c->block_size) + off;
 
-    return spif_lfs_error(spif_write(handle->flash, address, (const uint8_t *)buffer, size));
+    return spif_lfs_error(spif_write(handle->priv.flash, address, (const uint8_t *)buffer, size));
 }
 
 /*****************************************************************************************************/
@@ -202,7 +202,7 @@ static int spif_lfs_erase(const struct lfs_config *c, lfs_block_t block)
     spif_lfs_t *handle = (spif_lfs_t *)c->context;
 
     /* A block is one sector, so the numbers are the same. */
-    return spif_lfs_error(spif_erase_sector(handle->flash, block));
+    return spif_lfs_error(spif_erase_sector(handle->priv.flash, block));
 }
 
 /*****************************************************************************************************/
@@ -234,7 +234,7 @@ static int spif_lfs_lock(const struct lfs_config *c)
     spif_lfs_t *handle = (spif_lfs_t *)c->context;
 
     /* As long as spif waits for the chip, which as it ships is for ever. */
-    osal_err_t lock = osal_mutex_lock(&handle->mutex, SPIF_TIMEOUT_MUTEX_MS);
+    osal_err_t lock = osal_mutex_lock(&handle->priv.mutex, SPIF_TIMEOUT_MUTEX_MS);
 
     return (lock == OSAL_ERR_NONE) ? LFS_ERR_OK : LFS_ERR_IO;
 }
@@ -250,7 +250,7 @@ static int spif_lfs_unlock(const struct lfs_config *c)
 {
     spif_lfs_t *handle = (spif_lfs_t *)c->context;
 
-    osal_mutex_unlock(&handle->mutex);
+    osal_mutex_unlock(&handle->priv.mutex);
 
     return LFS_ERR_OK;
 }

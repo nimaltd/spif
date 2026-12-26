@@ -71,18 +71,28 @@ extern "C"
 
 /*****************************************************************************************************/
 /**
+ * @brief What the library keeps for itself. Not yours to read or to change.
+ */
+typedef struct
+{
+    spif_t       *flash;                                         /**< The chip it is on.  */
+#ifdef LFS_THREADSAFE
+    osal_mutex_t mutex;                                          /**< One thread at once. */
+#endif
+    uint32_t     read_buffer[SPIF_LFS_CACHE_SIZE / 4U];          /**< Read cache.         */
+    uint32_t     prog_buffer[SPIF_LFS_CACHE_SIZE / 4U];          /**< Program cache.      */
+    uint32_t     lookahead_buffer[SPIF_LFS_LOOKAHEAD_SIZE / 4U]; /**< Free block map.     */
+
+} spif_lfs_priv_t;
+
+/*****************************************************************************************************/
+/**
  * @brief A file system on one chip. Declare one per chip and hand it to spif_lfs_init().
  */
 typedef struct
 {
-    struct lfs_config cfg;                                           /**< Hand to lfs_mount(). */
-    spif_t            *flash;                                        /**< The chip it is on.   */
-#ifdef LFS_THREADSAFE
-    osal_mutex_t      mutex;                                         /**< One thread at once.  */
-#endif
-    uint32_t          read_buffer[SPIF_LFS_CACHE_SIZE / 4U];         /**< Read cache.          */
-    uint32_t          prog_buffer[SPIF_LFS_CACHE_SIZE / 4U];         /**< Program cache.       */
-    uint32_t          lookahead_buffer[SPIF_LFS_LOOKAHEAD_SIZE / 4U]; /**< Free block map.      */
+    struct lfs_config cfg;  /**< Hand to lfs_mount(). */
+    spif_lfs_priv_t   priv; /**< The library's own.   */
 
 } spif_lfs_t;
 

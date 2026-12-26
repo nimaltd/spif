@@ -74,6 +74,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `target_link_libraries()` are enough. Delete the
   `target_link_libraries(spif PRIVATE stm32cubemx)` line the README asked for
   before. The host tests moved to a CMake project of their own, in `test/`.
+- **What the handle holds is in groups**: the chip's size, sector size and maker in
+  `info`, so `flash.info.size`, and what the library keeps for itself in `priv`.
 
 ### Added
 
