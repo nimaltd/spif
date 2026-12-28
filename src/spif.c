@@ -85,7 +85,6 @@
 /* Infineon's Semper chips, which this driver refuses. */
 #define SPIF_MANUFACTURER_SEMPER    0x34U
 
-#if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
 /* What a job is doing. By polling a page goes out inside the call, so sending
    one is a step of its own only with DMA. */
 #define SPIF_JOB_IDLE               0U
@@ -94,7 +93,6 @@
 #define SPIF_JOB_ERASE              4U  /* The chip erasing.                  */
 #if (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
 #define SPIF_JOB_SEND               2U  /* DMA sending a page.                */
-#endif
 #endif
 
 /* Commands, the same on every chip this driver knows unless said otherwise. */
@@ -152,12 +150,12 @@ typedef struct
  * ****************************************************************************************************
 */
 
-#if (SPIF_MODE == SPIF_MODE_BLOCKING)
+static spif_err_t spif_erase(spif_t *handle, uint8_t command, uint32_t number, uint32_t unit,
+                             uint32_t timeout_ms);
 static spif_err_t spif_receive(spif_t *handle, uint8_t *data, size_t len);
 #if (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
 static spif_err_t spif_until_moved(spif_t *handle);
 #endif
-#else
 static spif_err_t spif_erase_job(spif_t *handle, uint8_t command, uint32_t number, uint32_t unit,
                                  uint32_t timeout_ms);
 static spif_err_t spif_job_page(spif_t *handle);
@@ -171,10 +169,6 @@ static spif_err_t spif_job_read(spif_t *handle);
 static spif_err_t spif_job_stored(spif_t *handle);
 static bool       spif_job_advance(spif_t *handle, uint32_t step);
 static void       spif_job_end(spif_t *handle, spif_err_t err);
-static spif_err_t spif_wait_started(spif_t *handle, spif_err_t err);
-#endif
-static spif_err_t spif_erase(spif_t *handle, uint8_t command, uint32_t number, uint32_t unit,
-                             uint32_t timeout_ms);
 static spif_err_t spif_until_done(spif_t *handle, uint32_t timeout_ms);
 static spif_err_t spif_check(const spif_t *handle, uint32_t address, size_t len);
 static spif_err_t spif_plan(const spif_t *handle, uint8_t command, uint32_t number, uint32_t unit,
@@ -250,11 +244,9 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
         handle->priv.cs_port = cs_port;
         handle->priv.cs_pin  = cs_pin;
 
-#if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
         /* No job runs, and spif_process() has nothing to report. */
         handle->priv.job_state  = SPIF_JOB_IDLE;
         handle->priv.job_result = SPIF_ERR_NONE;
-#endif
 
         /* Deselected from the start, so the chip ignores anything sent on the
            bus to another device. */
@@ -381,8 +373,6 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
     return err;
 }
 
-#if (SPIF_MODE == SPIF_MODE_BLOCKING)
-
 /*****************************************************************************************************/
 /**
  * @brief Read len bytes starting at address, and return once they are in. Not from an interrupt.
@@ -503,89 +493,6 @@ spif_err_t spif_write(spif_t *handle, uint32_t address, const uint8_t *data, siz
     return err;
 }
 
-#else
-
-/*****************************************************************************************************/
-/**
- * @brief Read len bytes starting at address, and return once they are in. Not from an interrupt.
- *
- * spif_read_nb(), then spif_process() until the job has ended, in one call,
- * for code with nothing else to do meanwhile.
- *
- * @param[in,out] handle   Handle from spif_init().
- * @param[in]     address  First byte to read.
- * @param[out]    data     Where the bytes go. With DMA, in memory the DMA can reach.
- * @param[in]     len      Bytes to read, up to the end of the chip.
- * @return SPIF_ERR_NONE once every byte is in, or the SPIF_ERR_ value that says what went wrong.
- */
-spif_err_t spif_read(spif_t *handle, uint32_t address, uint8_t *data, size_t len)
-{
-    spif_err_t err = SPIF_ERR_NONE;
-
-    assert_param(handle != NULL);
-    assert_param(data != NULL);
-
-    err = spif_check(handle, address, len);
-
-    if ((err == SPIF_ERR_NONE) && (len > 0U))
-    {
-        /* Held until the result is read. Given back when the job ends, another
-           thread could start its own job in between, and this call would
-           then move that one on and report how it went. */
-        err = spif_lock(handle);
-
-        if (err == SPIF_ERR_NONE)
-        {
-            err = spif_wait_started(handle, spif_read_nb(handle, address, data, len));
-            osal_mutex_unlock(&handle->priv.mutex);
-        }
-    }
-
-    return err;
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Write len bytes at address, into flash erased beforehand, and return once stored.
- *
- * spif_write_nb(), then spif_process() until the job has ended, in one call,
- * for code with nothing else to do meanwhile. Not from an interrupt.
- *
- * @param[in,out] handle   Handle from spif_init().
- * @param[in]     address  First byte to write.
- * @param[in]     data     The bytes to write. With DMA, in memory the DMA can reach.
- * @param[in]     len      Bytes to write, up to the end of the chip.
- * @return SPIF_ERR_NONE once every page is stored, or the SPIF_ERR_ value that
- *         says what went wrong. After an error, the pages before the failing one are written.
- */
-spif_err_t spif_write(spif_t *handle, uint32_t address, const uint8_t *data, size_t len)
-{
-    spif_err_t err = SPIF_ERR_NONE;
-
-    assert_param(handle != NULL);
-    assert_param(data != NULL);
-
-    err = spif_check(handle, address, len);
-
-    if ((err == SPIF_ERR_NONE) && (len > 0U))
-    {
-        /* Held until the result is read. Given back when the job ends, another
-           thread could start its own job in between, and this call would
-           then move that one on and report how it went. */
-        err = spif_lock(handle);
-
-        if (err == SPIF_ERR_NONE)
-        {
-            err = spif_wait_started(handle, spif_write_nb(handle, address, data, len));
-            osal_mutex_unlock(&handle->priv.mutex);
-        }
-    }
-
-    return err;
-}
-
-#endif /* SPIF_MODE == SPIF_MODE_BLOCKING */
-
 /*****************************************************************************************************/
 /**
  * @brief Erase one sector, the smallest part the chip erases, and return once it is erased.
@@ -645,8 +552,7 @@ spif_err_t spif_erase_block(spif_t *handle, uint32_t block)
  * @brief Erase the whole chip, and return once it is erased. As spif_erase_sector().
  *
  * A 16 MB chip can take up to 200 s, and without an RTOS nothing else runs
- * meanwhile. Code with more to do builds with SPIF_MODE_NON_BLOCKING and uses
- * spif_erase_chip_nb().
+ * meanwhile. Code with more to do uses spif_erase_chip_nb().
  *
  * @param[in,out] handle  Handle from spif_init().
  * @return SPIF_ERR_NONE once erased, or the SPIF_ERR_ value that says what went wrong.
@@ -689,13 +595,11 @@ spif_err_t spif_unique_id(spif_t *handle, uint8_t *id)
            refused before anything is sent. */
         err = SPIF_ERR_INVALID;
     }
-#if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
     else if (handle->priv.job_state != SPIF_JOB_IDLE)
     {
         /* One job at a time. spif_process() says when the last has ended. */
         err = SPIF_ERR_BUSY;
     }
-#endif
     else
     {
         err = spif_lock(handle);
@@ -717,8 +621,6 @@ spif_err_t spif_unique_id(spif_t *handle, uint8_t *id)
 
     return err;
 }
-
-#if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
 
 /*****************************************************************************************************/
 /**
@@ -970,25 +872,31 @@ spif_err_t spif_process(spif_t *handle)
         /* Nothing runs. */
     }
 
-    /* Ended, well or not: the chip and the mutex are given back, and how it
-       ended is kept for the next question. */
-    if ((err != SPIF_ERR_BUSY) && (handle->priv.job_state != SPIF_JOB_IDLE))
+    if (err == SPIF_ERR_BUSY)
     {
+        /* Still running. */
+    }
+    else if (handle->priv.job_state != SPIF_JOB_IDLE)
+    {
+        /* Ended, well or not: the chip and the mutex are given back, and how it
+           ended is kept for the next question. Not read back from there: once
+           the mutex is free, another thread's job may have put its own in. */
         spif_job_end(handle, err);
     }
+    else
+    {
+        /* Nothing ran: say how the last job ended. */
+        err = handle->priv.job_result;
+    }
 
-    return (err == SPIF_ERR_BUSY) ? SPIF_ERR_BUSY : handle->priv.job_result;
+    return err;
 }
-
-#endif /* SPIF_MODE == SPIF_MODE_NON_BLOCKING */
 
 /*
  * ****************************************************************************************************
  * Private function implementations
  * ****************************************************************************************************
 */
-
-#if (SPIF_MODE == SPIF_MODE_BLOCKING)
 
 /*****************************************************************************************************/
 /**
@@ -1108,40 +1016,6 @@ static spif_err_t spif_until_moved(spif_t *handle)
 }
 
 #endif
-
-#else
-
-/*****************************************************************************************************/
-/**
- * @brief Erase one sector or block, or the whole chip, and return once it is done.
- *
- * @param[in,out] handle      Handle from spif_init().
- * @param[in]     command     The erase command, 0 when the chip has none for this size.
- * @param[in]     number      Which sector or block.
- * @param[in]     unit        Bytes one number covers, or 0 for the whole chip.
- * @param[in]     timeout_ms  Time allowed for one erase of this size.
- * @return SPIF_ERR_NONE once erased, or the SPIF_ERR_ value that says what went wrong.
- */
-static spif_err_t spif_erase(spif_t *handle, uint8_t command, uint32_t number, uint32_t unit,
-                             uint32_t timeout_ms)
-{
-    spif_erase_t erase;
-    spif_err_t   err = spif_plan(handle, command, number, unit, timeout_ms, &erase);
-
-    if (err == SPIF_ERR_NONE)
-    {
-        /* Held until the result is read, as in spif_read(). */
-        err = spif_lock(handle);
-
-        if (err == SPIF_ERR_NONE)
-        {
-            err = spif_wait_started(handle, spif_erase_job(handle, command, number, unit, timeout_ms));
-            osal_mutex_unlock(&handle->priv.mutex);
-        }
-    }
-
-    return err;
-}
 
 /*****************************************************************************************************/
 /**
@@ -1437,52 +1311,6 @@ static void spif_job_end(spif_t *handle, spif_err_t err)
 
 /*****************************************************************************************************/
 /**
- * @brief Wait for the job a call has just started, or pass on why it did not start.
- *
- * @param[in,out] handle  Handle from spif_init().
- * @param[in]     err     What the call that starts the job returned.
- * @return How the job ended, or err when none started.
- */
-static spif_err_t spif_wait_started(spif_t *handle, spif_err_t err)
-{
-    spif_err_t result = err;
-
-    /* Only a call that started a job has one to wait for. One refused because
-       a job was already running started nothing, and waiting would finish that
-       job and report how it ended, as if it were this one. */
-    if (result == SPIF_ERR_NONE)
-    {
-        result = spif_process(handle);
-
-        while (result == SPIF_ERR_BUSY)
-        {
-#if (SPIF_TRANSFER == SPIF_TRANSFER_POLLING)
-            /* A read by polling moves a piece with every step and waits for
-               nothing, so a pause would only slow it down. A yield gives the
-               threads of the same priority a turn between pieces instead. */
-            if (handle->priv.job_state == SPIF_JOB_READ)
-            {
-                osal_yield();
-            }
-            else
-#endif
-            {
-                /* The chip or the DMA has the job. With an RTOS a tick's
-                   sleep, so every other thread runs, and without one none. */
-                osal_pause();
-            }
-
-            result = spif_process(handle);
-        }
-    }
-
-    return result;
-}
-
-#endif /* SPIF_MODE == SPIF_MODE_BLOCKING */
-
-/*****************************************************************************************************/
-/**
  * @brief Wait until the chip has finished a page, an erase or a register.
  *
  * @param[in,out] handle      Handle of the chip.
@@ -1525,13 +1353,11 @@ static spif_err_t spif_check(const spif_t *handle, uint32_t address, size_t len)
            bug, left to assert_param. */
         err = SPIF_ERR_INVALID;
     }
-#if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
     else if (handle->priv.job_state != SPIF_JOB_IDLE)
     {
         /* One job at a time. spif_process() says when the last has ended. */
         err = SPIF_ERR_BUSY;
     }
-#endif
     else if ((address > handle->info.size) || (len > (size_t)(handle->info.size - address)))
     {
         /* Past the end of the chip. Written as a subtraction, because address
@@ -1576,13 +1402,11 @@ static spif_err_t spif_plan(const spif_t *handle, uint8_t command, uint32_t numb
         /* A handle spif_init() did not accept. */
         err = SPIF_ERR_INVALID;
     }
-#if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
     else if (handle->priv.job_state != SPIF_JOB_IDLE)
     {
         /* One job at a time. spif_process() says when the last has ended. */
         err = SPIF_ERR_BUSY;
     }
-#endif
     else if ((unit == 0U) && (handle->info.size > SPIF_DIE_SIZE))
     {
         /* A chip over 64 MB is two or four dies, and the makers differ in how

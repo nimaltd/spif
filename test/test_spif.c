@@ -25,14 +25,12 @@
  *              tests move, so every wait is checked instantly, DMA included.
  *              osal is a fake the tests control.
  *
- *              Built for each SPIF_MODE and SPIF_TRANSFER, with an RTOS and
- *              without one. Every read, write and erase is made with the call
- *              that waits, as a user would, so most tests run unchanged in
- *              all of them. A test of what only a job does is built only with
- *              SPIF_MODE_NON_BLOCKING, and one that only means something with
- *              DMA only with DMA. One more build sets the sector and chip
- *              erase times to HAL_MAX_DELAY, and runs only the tests that it
- *              waits for ever.
+ *              Built for each SPIF_TRANSFER, with an RTOS and without one.
+ *              Each build runs the tests twice, with the calls that wait and
+ *              as jobs, then those of what only a job does. A test that only
+ *              means something with DMA is built only with DMA. One more
+ *              build sets the sector and chip erase times to HAL_MAX_DELAY,
+ *              and runs only the tests that it waits for ever.
  */
 
 /*
@@ -96,16 +94,14 @@
 #define KB64                0x10000UL
 #define KB256               0x40000UL
 
-/* Whether this build moves read and write data by DMA, and has jobs. */
+/* Whether this build moves read and write data by DMA. */
 #define USES_DMA            (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
-#define USES_JOBS           (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
 
 /* Whether this build waits for ever for an erase, as HAL_MAX_DELAY says. */
 #define WAITS_FOR_EVER      (SPIF_TIMEOUT_SECTOR_MS == HAL_MAX_DELAY)
 
-/* Public calls that take a pointer, each tried with a NULL: with jobs,
-   spif_process() as well. */
-#define NULL_CALLS          (USES_JOBS ? 14 : 13)
+/* Public calls that take a pointer, each tried with a NULL. */
+#define NULL_CALLS          22
 
 /*
  * ****************************************************************************************************
@@ -235,6 +231,11 @@ static uint32_t           mutex_last_wait    = 0U;
 static int                sleeps             = 0;
 static int                yields             = 0;
 
+/* How read_all() and the helpers beside it work: with the calls that wait, or
+   with a _nb call and spif_process() until the job has ended. main() runs the
+   tests once each way. */
+static bool through_jobs = false;
+
 /* assert_param, as CubeMX builds it with Enable Full Assert. */
 static jmp_buf assert_return;
 static bool    assert_expected = false;
@@ -273,9 +274,7 @@ static spif_err_t init_chip(uint8_t manufacturer, uint8_t capacity);
 static spif_err_t init_kind(chip_kind_t kind, uint8_t maker, uint8_t type, uint8_t capacity,
                             uint32_t size);
 static bool       job_running(void);
-#if USES_JOBS
 static spif_err_t finish_job(void);
-#endif
 static spif_err_t command_run(int command, uint32_t address, uint32_t len);
 static spif_err_t read_all(uint32_t address, uint8_t *data, size_t len);
 static spif_err_t write_all(uint32_t address, const uint8_t *data, size_t len);
@@ -593,7 +592,7 @@ osal_err_t osal_mutex_lock(osal_mutex_t *mutex, uint32_t timeout_ms)
         chip_fault("asked for a mutex init never made");
     }
 
-    if (mutex_held > (USES_JOBS ? 1 : 0))
+    if (mutex_held > 0)
     {
         chip_fault("took a mutex it already held");
     }
@@ -1244,7 +1243,7 @@ void test_init_does_not_wait_for_ever_for_a_busy_chip(void)
  */
 static void other_thread_reads(void)
 {
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read(&flash, 0U, readback, 1U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, read_all(0U, readback, 1U));
 }
 
 /*****************************************************************************************************/
@@ -1258,11 +1257,11 @@ void test_another_thread_does_not_hide_an_error(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_PROTECTED, spif_init(&flash, &test_spi, &test_cs_port, CS_PIN));
 
     on_mutex_free = other_thread_reads;
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_PROTECTED, spif_write(&flash, 0U, pattern, 512U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_PROTECTED, write_all(0U, pattern, 512U));
     TEST_ASSERT_NULL_MESSAGE(on_mutex_free, "the other thread never ran");
 
     on_mutex_free = other_thread_reads;
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_PROTECTED, spif_erase_sector(&flash, 3U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_PROTECTED, erase_sector(3U));
     TEST_ASSERT_NULL_MESSAGE(on_mutex_free, "the other thread never ran");
     TEST_ASSERT_EQUAL_INT(0, mutex_held);
 }
@@ -1622,20 +1621,18 @@ void test_a_read_over_64kb_goes_in_pieces(void)
         TEST_ASSERT_TRUE_MESSAGE(chip.largest_transfer <= 0xFFFFU, "more than the HAL can count");
         /* One read command, where the chip sends on to the end, except for a
            job by polling, which sends one for each piece. */
-        TEST_ASSERT_EQUAL_INT_MESSAGE((USES_DMA || !USES_JOBS) ? 1
-                                                               : (int)((lengths[i] + SPIF_POLL_CHUNK - 1U) /
-                                                                       SPIF_POLL_CHUNK),
+        TEST_ASSERT_EQUAL_INT_MESSAGE((USES_DMA || !through_jobs) ? 1
+                                                                  : (int)((lengths[i] + SPIF_POLL_CHUNK - 1U) /
+                                                                          SPIF_POLL_CHUNK),
                                       chip.selects, "the read was split into the wrong commands");
 
-        /* By polling the CPU moves every piece, the HAL's 32 KB or in a job
-           SPIF_POLL_CHUNK, and the threads of the same priority get a turn
-           between two. In a job the call that starts it reads the first piece
-           and the wait's first step, which comes at once, the second, so
-           there is one yield fewer. With DMA nothing yields. */
-        TEST_ASSERT_EQUAL_INT_MESSAGE(USES_DMA ? 0
-                                               : (int)((lengths[i] + (USES_JOBS ? SPIF_POLL_CHUNK : 0x8000U) - 1U) /
-                                                       (USES_JOBS ? SPIF_POLL_CHUNK : 0x8000U)) - (USES_JOBS ? 2 : 1),
-                                      yields, "did not yield between the pieces, or yielded with DMA");
+        /* By polling the CPU moves every piece, 32 KB in a call that waits,
+           and the threads of the same priority get a turn between two. A job
+           never yields, since its caller does other work between two, and nor
+           does DMA. */
+        TEST_ASSERT_EQUAL_INT_MESSAGE((USES_DMA || through_jobs) ? 0
+                                                                 : (int)((lengths[i] + 0x7FFFU) / 0x8000U) - 1,
+                                      yields, "did not yield between the pieces, or yielded for nothing");
     }
 }
 
@@ -1677,10 +1674,10 @@ void test_zero_bytes_does_nothing(void)
 {
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
 
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read(&flash, 0U, readback, 0U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_write(&flash, 0U, pattern, 0U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read(&flash, flash.info.size, readback, 0U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_write(&flash, flash.info.size, pattern, 0U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, read_all(0U, readback, 0U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, write_all(0U, pattern, 0U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, read_all(flash.info.size, readback, 0U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, write_all(flash.info.size, pattern, 0U));
     TEST_ASSERT_FALSE_MESSAGE(job_running(), "nothing should be running");
     TEST_ASSERT_EQUAL_INT(0, chip.transfers);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, mutex_takes, "nothing to do still took the mutex");
@@ -2049,7 +2046,6 @@ void test_a_chip_that_never_finishes_times_out(void)
 }
 
 #if WAITS_FOR_EVER
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief HAL_MAX_DELAY waits for ever: an erase still running 49.7 days on is not timed out.
@@ -2085,9 +2081,7 @@ void test_hal_max_delay_outlasts_the_tick(void)
 
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, finish_job());
 }
-#endif
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief HAL_MAX_DELAY for each MB of a chip erase is not multiplied into a time.
@@ -2102,7 +2096,6 @@ void test_hal_max_delay_per_mb_is_not_multiplied(void)
     TEST_ASSERT_EQUAL_HEX32(HAL_MAX_DELAY, flash.priv.job_timeout);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, finish_job());
 }
-#endif
 #endif /* WAITS_FOR_EVER */
 
 /*****************************************************************************************************/
@@ -2123,7 +2116,6 @@ void test_the_hal_gets_the_transfer_time(void)
  * ----------------------------------------------------------------------------------------------------
  */
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief With nothing running, spif_process() says how the last job ended, at once.
@@ -2136,9 +2128,7 @@ void test_nothing_started_is_not_running(void)
     TEST_ASSERT_EQUAL_INT(0, sleeps);
     TEST_ASSERT_EQUAL_INT(0, chip.transfers);
 }
-#endif
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief An erase returns at once, and spif_process() follows it while the caller works.
@@ -2168,9 +2158,7 @@ void test_an_erase_returns_at_once(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_process(&flash));
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "spif_process() slept on an ended job");
 }
-#endif
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief A write returns once its first page is out, and spif_process() sends the others.
@@ -2195,9 +2183,7 @@ void test_a_write_returns_after_its_first_page(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_process(&flash));
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "spif_process() slept");
 }
-#endif
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief While a job runs every other call is refused as busy, with no traffic, and the job goes on.
@@ -2228,9 +2214,7 @@ void test_a_call_while_a_job_runs_is_refused(void)
                                   "a refused call took over the result of the job");
     TEST_ASSERT_EQUAL_INT(1, chip.erases);
 }
-#endif
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief spif_process() reports a call refused at once too, so simple code needs only it.
@@ -2254,8 +2238,6 @@ void test_process_reports_a_refused_call(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_process(&flash));
     TEST_ASSERT_EQUAL_INT(0, chip.erases);
 }
-#endif
-
 
 /*****************************************************************************************************/
 /**
@@ -2285,7 +2267,6 @@ void test_a_call_that_waits_returns_once_done(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, chip.faults, chip.fault);
 }
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief A call that waits, refused while a _nb job runs, leaves that job alone.
@@ -2314,7 +2295,22 @@ void test_a_call_that_waits_leaves_a_running_job_alone(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, finish_job());
     TEST_ASSERT_EQUAL_INT(1, chip.erases);
 }
-#endif
+
+/*****************************************************************************************************/
+/**
+ * @brief A call that waits is no job, so spif_process() still says how the last job ended.
+ */
+void test_a_call_that_waits_is_not_the_last_job(void)
+{
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_write_nb(&flash, flash.info.size, pattern, 1U));
+
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_erase_sector(&flash, 0U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_write(&flash, 0U, pattern, 4U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read(&flash, 0U, readback, 4U));
+
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_RANGE, spif_process(&flash));
+}
 
 /*****************************************************************************************************/
 /**
@@ -2456,51 +2452,50 @@ void test_every_command_on_every_chip(void)
             {
                 TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_INVALID, err, chips[i].name);
                 TEST_ASSERT_EQUAL_INT(0, chip.transfers);
-#if USES_JOBS
-                TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, spif_process(&flash));
-#endif
+
+                if (through_jobs)
+                {
+                    TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, spif_process(&flash));
+                }
+
                 continue;
             }
 
             TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_NONE, err, chips[i].name);
 
-#if USES_JOBS
-            TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "a command slept");
-
-            if ((command < 5) || USES_DMA)
+            if (through_jobs)
             {
-                /* A job: back at once, running, holding the chip, refusing others. */
-                TEST_ASSERT_TRUE_MESSAGE((now_us - start) < 1000U, "the call waited for its job");
-                TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_BUSY, spif_process(&flash), chips[i].name);
-                TEST_ASSERT_EQUAL_INT(1, mutex_held);
+                TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "a command slept");
 
-                transfers = chip.transfers;
-                TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_read_nb(&flash, 0U, id, 1U));
-                TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_write_nb(&flash, 0U, id, 1U));
-                TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_erase_sector_nb(&flash, 0U));
-                TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_erase_chip_nb(&flash));
-                TEST_ASSERT_EQUAL_INT(transfers, chip.transfers);
-
-                /* The caller does other work, asking now and then. */
-                rounds = 0;
-
-                while ((spif_process(&flash) == SPIF_ERR_BUSY) && (rounds < 100000000L))
+                if ((command < 5) || USES_DMA)
                 {
-                    now_us += 500U;
-                    rounds++;
+                    /* A job: back at once, running, holding the chip, refusing others. */
+                    TEST_ASSERT_TRUE_MESSAGE((now_us - start) < 1000U, "the call waited for its job");
+                    TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_BUSY, spif_process(&flash), chips[i].name);
+                    TEST_ASSERT_EQUAL_INT(1, mutex_held);
+
+                    transfers = chip.transfers;
+                    TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_read_nb(&flash, 0U, id, 1U));
+                    TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_write_nb(&flash, 0U, id, 1U));
+                    TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_erase_sector_nb(&flash, 0U));
+                    TEST_ASSERT_EQUAL_INT(SPIF_ERR_BUSY, spif_erase_chip_nb(&flash));
+                    TEST_ASSERT_EQUAL_INT(transfers, chip.transfers);
+
+                    /* The caller does other work, asking now and then. */
+                    rounds = 0;
+
+                    while ((spif_process(&flash) == SPIF_ERR_BUSY) && (rounds < 100000000L))
+                    {
+                        now_us += 500U;
+                        rounds++;
+                    }
+
+                    TEST_ASSERT_FALSE_MESSAGE(chip_busy(), chips[i].name);
                 }
 
-                TEST_ASSERT_FALSE_MESSAGE(chip_busy(), chips[i].name);
+                TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_NONE, spif_process(&flash), chips[i].name);
+                TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "spif_process() slept");
             }
-
-            TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_NONE, spif_process(&flash), chips[i].name);
-            TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "spif_process() slept");
-#else
-            (void)start;
-            (void)transfers;
-            (void)rounds;
-            (void)id;
-#endif
 
             TEST_ASSERT_FALSE_MESSAGE(chip_busy(), chips[i].name);
             TEST_ASSERT_EQUAL_INT(0, mutex_held);
@@ -2531,7 +2526,6 @@ void test_every_command_on_every_chip(void)
     }
 }
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief A state machine runs every command, one after another, and never waits.
@@ -2636,11 +2630,9 @@ void test_a_state_machine_runs_every_command(void)
     TEST_ASSERT_EQUAL_MEMORY(pattern, readback, 300U);
     TEST_ASSERT_EQUAL_MEMORY(factory_id, id, sizeof(id));
 }
-#endif
 
 #if USES_DMA
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief A DMA read returns once it has started, and spif_process() says when it is done.
@@ -2659,9 +2651,7 @@ void test_a_dma_read_returns_at_once(void)
     TEST_ASSERT_EQUAL_MEMORY(pattern, readback, 4096U);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_process(&flash));
 }
-#endif
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief A DMA write sends each page only once the chip has stored the one before.
@@ -2684,7 +2674,24 @@ void test_a_dma_write_goes_a_page_at_a_time(void)
     TEST_ASSERT_EQUAL_INT(2, chip.dma_transfers);
     TEST_ASSERT_EQUAL_MEMORY(pattern, &chip_mem[0x80U], 384U);
 }
-#endif
+
+/*****************************************************************************************************/
+/**
+ * @brief A page's time starts once the page has gone, not when its DMA started.
+ */
+void test_a_page_gets_its_time_after_the_dma(void)
+{
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
+
+    /* On a 500 kHz bus a page takes 4 ms on the wire. With the 3 ms the chip
+       then needs, that is more than the page's 5. */
+    chip.page_us = (SPIF_TIMEOUT_PAGE_MS - 2U) * 1000U;
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_write_nb(&flash, 0U, pattern, 256U));
+    chip.dma_done_us += 4000U;
+
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SPIF_ERR_NONE, finish_job(),
+                                  "the page time counted the page's own transfer");
+}
 
 /*****************************************************************************************************/
 /**
@@ -2731,7 +2738,6 @@ void test_a_dma_error_is_reported(void)
 
 #else
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief By polling a read goes a piece per call, none bigger than SPIF_POLL_CHUNK.
@@ -2763,18 +2769,18 @@ void test_a_polling_read_goes_a_piece_at_a_time(void)
     TEST_ASSERT_EQUAL_INT(0, mutex_held);
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_process(&flash));
 
-    /* A read that waits reads one piece after the other, with no sleep between. */
+    /* A read that waits takes it all with one command, whatever the piece size. */
     memset(readback, 0, 10000U);
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, read_all(7U, readback, 10000U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read(&flash, 7U, readback, 10000U));
     TEST_ASSERT_EQUAL_MEMORY(pattern, readback, 10000U);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "slept between the pieces of a read");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(pieces + 1, chip.selects, "a read that waits went in pieces");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "a read by polling slept");
 
     /* A read that fits in one piece is done when the call returns. */
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read_nb(&flash, 0U, readback, 16U));
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, mutex_held, "kept the mutex after a read in one piece");
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_process(&flash));
 }
-#endif
 
 #endif /* USES_DMA */
 
@@ -2906,8 +2912,8 @@ void test_a_handle_without_init_is_refused(void)
 {
     uint8_t id[SPIF_UNIQUE_ID_SIZE];
 
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, spif_read(&flash, 0U, readback, 1U));
-    TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, spif_write(&flash, 0U, pattern, 1U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, read_all(0U, readback, 1U));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, write_all(0U, pattern, 1U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, erase_sector(0U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, erase_block32(0U));
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, erase_block(0U));
@@ -2975,9 +2981,7 @@ void test_the_mutex_wait_is_the_configured_one(void)
     TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_unique_id(&flash, id));
     TEST_ASSERT_EQUAL_UINT32(SPIF_TIMEOUT_MUTEX_MS, mutex_last_wait);
 
-    /* A call that waits for a job takes it twice: once for the job, and once
-       around it until the result is read. */
-    TEST_ASSERT_EQUAL_INT(USES_JOBS ? 7 : 4, mutex_takes);
+    TEST_ASSERT_EQUAL_INT(4, mutex_takes);
     TEST_ASSERT_EQUAL_INT_MESSAGE(mutex_takes, mutex_gives, "a call kept the mutex");
 }
 
@@ -2998,113 +3002,126 @@ int main(void)
     RUN_TEST(test_hal_max_delay_outlasts_the_tick);
     RUN_TEST(test_hal_max_delay_per_mb_is_not_multiplied);
 #else
-    RUN_TEST(test_init_reads_the_size_from_the_chip);
-    RUN_TEST(test_other_size_codes_are_read);
-    RUN_TEST(test_a_chip_not_known_is_refused);
-    RUN_TEST(test_no_chip_is_reported);
-    RUN_TEST(test_an_spi_failure_in_init_is_reported);
-    RUN_TEST(test_init_lets_go_of_a_chip_left_selected);
-    RUN_TEST(test_init_waits_for_power_up);
-    RUN_TEST(test_init_wakes_the_chip_first);
-    RUN_TEST(test_up_to_16mb_uses_3_byte_addresses);
-    RUN_TEST(test_over_16mb_is_switched_to_4_byte_addresses);
-    RUN_TEST(test_micron_gets_a_write_enable_before_the_switch);
-    RUN_TEST(test_spansion_uses_its_own_4_byte_commands);
-    RUN_TEST(test_init_makes_one_mutex);
-    RUN_TEST(test_a_mutex_that_cannot_be_made_is_reported);
-    RUN_TEST(test_a_failed_init_leaves_the_handle_refused);
-    RUN_TEST(test_a_handle_full_of_rubbish_works_after_init);
+    int pass = 0;
 
-    RUN_TEST(test_write_protection_is_reported);
-    RUN_TEST(test_a_fourth_protection_bit_is_seen_where_there_is_one);
-    RUN_TEST(test_winbond_protection_beyond_the_first_bits_is_seen);
-    RUN_TEST(test_init_waits_for_an_erase_still_running);
-    RUN_TEST(test_init_does_not_wait_for_ever_for_a_busy_chip);
-    RUN_TEST(test_another_thread_does_not_hide_an_error);
-    RUN_TEST(test_sst26_is_unlocked_at_init);
-    RUN_TEST(test_at25df_is_unlocked_at_init);
-    RUN_TEST(test_esmt_is_unlocked_at_init);
-    RUN_TEST(test_micron_reports_a_refused_write);
-    RUN_TEST(test_spansion_reports_a_refused_write);
+    /* Everything twice: with the calls that wait, then as jobs. Both send a page
+       or a piece the same way, but each goes from one to the next on its own. */
+    for (pass = 0; pass < 2; pass++)
+    {
+        through_jobs = (pass == 1);
+        UnityPrint(through_jobs ? "As jobs:" : "With the calls that wait:");
+        UNITY_PRINT_EOL();
 
-    RUN_TEST(test_spansion_fl_s_erases_its_own_sectors);
-    RUN_TEST(test_spansion_256kb_sectors);
-    RUN_TEST(test_older_spansion_ids_give_their_sector_size);
-    RUN_TEST(test_an_old_m25p_erases_its_own_sectors);
-    RUN_TEST(test_sst26_erases_blocks_a_sector_at_a_time);
-    RUN_TEST(test_a_stacked_winbond_chip_is_asked_die_by_die);
-    RUN_TEST(test_a_stacked_micron_chip_is_erased_by_blocks);
+        RUN_TEST(test_init_reads_the_size_from_the_chip);
+        RUN_TEST(test_other_size_codes_are_read);
+        RUN_TEST(test_a_chip_not_known_is_refused);
+        RUN_TEST(test_no_chip_is_reported);
+        RUN_TEST(test_an_spi_failure_in_init_is_reported);
+        RUN_TEST(test_init_lets_go_of_a_chip_left_selected);
+        RUN_TEST(test_init_waits_for_power_up);
+        RUN_TEST(test_init_wakes_the_chip_first);
+        RUN_TEST(test_up_to_16mb_uses_3_byte_addresses);
+        RUN_TEST(test_over_16mb_is_switched_to_4_byte_addresses);
+        RUN_TEST(test_micron_gets_a_write_enable_before_the_switch);
+        RUN_TEST(test_spansion_uses_its_own_4_byte_commands);
+        RUN_TEST(test_init_makes_one_mutex);
+        RUN_TEST(test_a_mutex_that_cannot_be_made_is_reported);
+        RUN_TEST(test_a_failed_init_leaves_the_handle_refused);
+        RUN_TEST(test_a_handle_full_of_rubbish_works_after_init);
+
+        RUN_TEST(test_write_protection_is_reported);
+        RUN_TEST(test_a_fourth_protection_bit_is_seen_where_there_is_one);
+        RUN_TEST(test_winbond_protection_beyond_the_first_bits_is_seen);
+        RUN_TEST(test_init_waits_for_an_erase_still_running);
+        RUN_TEST(test_init_does_not_wait_for_ever_for_a_busy_chip);
+        RUN_TEST(test_another_thread_does_not_hide_an_error);
+        RUN_TEST(test_sst26_is_unlocked_at_init);
+        RUN_TEST(test_at25df_is_unlocked_at_init);
+        RUN_TEST(test_esmt_is_unlocked_at_init);
+        RUN_TEST(test_micron_reports_a_refused_write);
+        RUN_TEST(test_spansion_reports_a_refused_write);
+
+        RUN_TEST(test_spansion_fl_s_erases_its_own_sectors);
+        RUN_TEST(test_spansion_256kb_sectors);
+        RUN_TEST(test_older_spansion_ids_give_their_sector_size);
+        RUN_TEST(test_an_old_m25p_erases_its_own_sectors);
+        RUN_TEST(test_sst26_erases_blocks_a_sector_at_a_time);
+        RUN_TEST(test_a_stacked_winbond_chip_is_asked_die_by_die);
+        RUN_TEST(test_a_stacked_micron_chip_is_erased_by_blocks);
 #if (OSAL_RTOS != OSAL_RTOS_NONE)
-    /* Minutes of chip time. Without an RTOS the wait asks the chip again at
-       once, a few microseconds of fake time a question, so this would take
-       minutes to run. The time each block gets is the same either way. */
-    RUN_TEST(test_a_stacked_chip_erase_gives_each_block_its_time);
+        /* Minutes of chip time. Without an RTOS the wait asks the chip again at
+           once, a few microseconds of fake time a question, so this would take
+           minutes to run. The time each block gets is the same either way. */
+        RUN_TEST(test_a_stacked_chip_erase_gives_each_block_its_time);
 #endif
-    RUN_TEST(test_a_64mb_chip_is_one_die);
-    RUN_TEST(test_a_small_chip_erase_gets_time);
+        RUN_TEST(test_a_64mb_chip_is_one_die);
+        RUN_TEST(test_a_small_chip_erase_gets_time);
 
-    RUN_TEST(test_a_read_returns_what_the_chip_holds);
-    RUN_TEST(test_a_read_over_64kb_goes_in_pieces);
-    RUN_TEST(test_past_the_end_is_refused);
-    RUN_TEST(test_the_last_byte_is_in_range);
-    RUN_TEST(test_zero_bytes_does_nothing);
-    RUN_TEST(test_a_failed_read_is_reported);
-    RUN_TEST(test_a_read_moves_its_data_as_configured);
+        RUN_TEST(test_a_read_returns_what_the_chip_holds);
+        RUN_TEST(test_a_read_over_64kb_goes_in_pieces);
+        RUN_TEST(test_past_the_end_is_refused);
+        RUN_TEST(test_the_last_byte_is_in_range);
+        RUN_TEST(test_zero_bytes_does_nothing);
+        RUN_TEST(test_a_failed_read_is_reported);
+        RUN_TEST(test_a_read_moves_its_data_as_configured);
 
-    RUN_TEST(test_a_write_is_split_at_every_page);
-    RUN_TEST(test_a_write_only_clears_bits);
-    RUN_TEST(test_a_write_waits_for_each_page);
-    RUN_TEST(test_the_wait_sleeps_only_with_an_rtos);
-    RUN_TEST(test_a_write_leaves_the_data_alone);
-    RUN_TEST(test_a_write_moves_its_data_as_configured);
-    RUN_TEST(test_a_failed_page_stops_the_write);
+        RUN_TEST(test_a_write_is_split_at_every_page);
+        RUN_TEST(test_a_write_only_clears_bits);
+        RUN_TEST(test_a_write_waits_for_each_page);
+        RUN_TEST(test_the_wait_sleeps_only_with_an_rtos);
+        RUN_TEST(test_a_write_leaves_the_data_alone);
+        RUN_TEST(test_a_write_moves_its_data_as_configured);
+        RUN_TEST(test_a_failed_page_stops_the_write);
 
-    RUN_TEST(test_each_erase_clears_exactly_its_own_range);
-    RUN_TEST(test_an_erase_past_the_end_is_refused);
-    RUN_TEST(test_a_chip_erase_clears_everything);
-    RUN_TEST(test_the_address_macros_convert_both_ways);
+        RUN_TEST(test_each_erase_clears_exactly_its_own_range);
+        RUN_TEST(test_an_erase_past_the_end_is_refused);
+        RUN_TEST(test_a_chip_erase_clears_everything);
+        RUN_TEST(test_the_address_macros_convert_both_ways);
 
 #if (OSAL_RTOS != OSAL_RTOS_NONE)
-    /* Minutes of chip time too, left to the builds with an RTOS as above. */
-    RUN_TEST(test_each_step_gets_its_own_time);
-    RUN_TEST(test_a_chip_erase_gets_time_for_its_size);
+        /* Minutes of chip time too, left to the builds with an RTOS as above. */
+        RUN_TEST(test_each_step_gets_its_own_time);
+        RUN_TEST(test_a_chip_erase_gets_time_for_its_size);
 #endif
-    RUN_TEST(test_a_slow_erase_times_out);
-    RUN_TEST(test_a_chip_that_never_finishes_times_out);
-    RUN_TEST(test_the_hal_gets_the_transfer_time);
+        RUN_TEST(test_a_slow_erase_times_out);
+        RUN_TEST(test_a_chip_that_never_finishes_times_out);
+        RUN_TEST(test_the_hal_gets_the_transfer_time);
 
-    RUN_TEST(test_a_call_that_waits_returns_once_done);
-    RUN_TEST(test_a_call_that_waits_reports_a_refused_call);
-    RUN_TEST(test_every_command_on_every_chip);
-#if USES_JOBS
+        RUN_TEST(test_a_call_that_waits_returns_once_done);
+        RUN_TEST(test_a_call_that_waits_reports_a_refused_call);
+        RUN_TEST(test_every_command_on_every_chip);
+#if USES_DMA
+        RUN_TEST(test_a_stuck_dma_is_stopped_at_its_time);
+        RUN_TEST(test_a_dma_error_is_reported);
+#endif
+
+        RUN_TEST(test_the_unique_id_is_read);
+        RUN_TEST(test_each_maker_gives_its_id_its_own_way);
+        RUN_TEST(test_a_chip_without_an_id_is_refused);
+
+        RUN_TEST(test_null_pointers_are_caught_by_assert);
+        RUN_TEST(test_a_handle_without_init_is_refused);
+        RUN_TEST(test_a_mutex_held_elsewhere_times_out);
+        RUN_TEST(test_a_refused_mutex_is_reported);
+        RUN_TEST(test_the_mutex_wait_is_the_configured_one);
+    }
+
+    /* What only a job does. */
     RUN_TEST(test_nothing_started_is_not_running);
     RUN_TEST(test_an_erase_returns_at_once);
     RUN_TEST(test_a_write_returns_after_its_first_page);
     RUN_TEST(test_a_call_while_a_job_runs_is_refused);
     RUN_TEST(test_process_reports_a_refused_call);
     RUN_TEST(test_a_call_that_waits_leaves_a_running_job_alone);
+    RUN_TEST(test_a_call_that_waits_is_not_the_last_job);
     RUN_TEST(test_a_state_machine_runs_every_command);
-#endif
 #if USES_DMA
-#if USES_JOBS
     RUN_TEST(test_a_dma_read_returns_at_once);
     RUN_TEST(test_a_dma_write_goes_a_page_at_a_time);
-#endif
-    RUN_TEST(test_a_stuck_dma_is_stopped_at_its_time);
-    RUN_TEST(test_a_dma_error_is_reported);
-#elif USES_JOBS
+    RUN_TEST(test_a_page_gets_its_time_after_the_dma);
+#else
     RUN_TEST(test_a_polling_read_goes_a_piece_at_a_time);
 #endif
-
-    RUN_TEST(test_the_unique_id_is_read);
-    RUN_TEST(test_each_maker_gives_its_id_its_own_way);
-    RUN_TEST(test_a_chip_without_an_id_is_refused);
-
-    RUN_TEST(test_null_pointers_are_caught_by_assert);
-    RUN_TEST(test_a_handle_without_init_is_refused);
-    RUN_TEST(test_a_mutex_held_elsewhere_times_out);
-    RUN_TEST(test_a_refused_mutex_is_reported);
-    RUN_TEST(test_the_mutex_wait_is_the_configured_one);
 #endif
 
     return UNITY_END();
@@ -3997,20 +4014,15 @@ static spif_err_t init_kind(chip_kind_t kind, uint8_t maker, uint8_t type, uint8
 
 /*****************************************************************************************************/
 /**
- * @brief Whether a job still runs on the chip. Without jobs none ever does.
+ * @brief Whether a job still runs on the chip.
  *
  * @return true while one runs.
  */
 static bool job_running(void)
 {
-#if USES_JOBS
     return (spif_process(&flash) == SPIF_ERR_BUSY);
-#else
-    return false;
-#endif
 }
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief What simple code writes after a _nb call: ask until the job has ended.
@@ -4029,13 +4041,12 @@ static spif_err_t finish_job(void)
 
     return err;
 }
-#endif
 
 /*****************************************************************************************************/
 /**
  * @brief Make one of the commands test_every_command_on_every_chip() tries.
  *
- * With jobs the _nb call starts it, and otherwise the call that waits makes it.
+ * As jobs the _nb call only starts it. Otherwise the call that waits makes it.
  *
  * @param[in] command  0 write, 1 sector, 2 32 KB block, 3 64 KB block, 4 chip, 5 read.
  * @param[in] address  Where a write or a read goes.
@@ -4046,57 +4057,63 @@ static spif_err_t command_run(int command, uint32_t address, uint32_t len)
 {
     spif_err_t err = SPIF_ERR_NONE;
 
-    switch (command)
+    if (through_jobs)
     {
-#if USES_JOBS
-        case 0:
-            err = spif_write_nb(&flash, address, pattern, len);
-            break;
+        switch (command)
+        {
+            case 0:
+                err = spif_write_nb(&flash, address, pattern, len);
+                break;
 
-        case 1:
-            err = spif_erase_sector_nb(&flash, 1U);
-            break;
+            case 1:
+                err = spif_erase_sector_nb(&flash, 1U);
+                break;
 
-        case 2:
-            err = spif_erase_block32_nb(&flash, 1U);
-            break;
+            case 2:
+                err = spif_erase_block32_nb(&flash, 1U);
+                break;
 
-        case 3:
-            err = spif_erase_block_nb(&flash, 1U);
-            break;
+            case 3:
+                err = spif_erase_block_nb(&flash, 1U);
+                break;
 
-        case 4:
-            err = spif_erase_chip_nb(&flash);
-            break;
+            case 4:
+                err = spif_erase_chip_nb(&flash);
+                break;
 
-        default:
-            err = spif_read_nb(&flash, address, readback, len);
-            break;
-#else
-        case 0:
-            err = spif_write(&flash, address, pattern, len);
-            break;
+            default:
+                err = spif_read_nb(&flash, address, readback, len);
+                break;
+        }
+    }
+    else
+    {
+        switch (command)
+        {
+            case 0:
+                err = spif_write(&flash, address, pattern, len);
+                break;
 
-        case 1:
-            err = spif_erase_sector(&flash, 1U);
-            break;
+            case 1:
+                err = spif_erase_sector(&flash, 1U);
+                break;
 
-        case 2:
-            err = spif_erase_block32(&flash, 1U);
-            break;
+            case 2:
+                err = spif_erase_block32(&flash, 1U);
+                break;
 
-        case 3:
-            err = spif_erase_block(&flash, 1U);
-            break;
+            case 3:
+                err = spif_erase_block(&flash, 1U);
+                break;
 
-        case 4:
-            err = spif_erase_chip(&flash);
-            break;
+            case 4:
+                err = spif_erase_chip(&flash);
+                break;
 
-        default:
-            err = spif_read(&flash, address, readback, len);
-            break;
-#endif
+            default:
+                err = spif_read(&flash, address, readback, len);
+                break;
+        }
     }
 
     return err;
@@ -4104,68 +4121,140 @@ static spif_err_t command_run(int command, uint32_t address, uint32_t len)
 
 /*****************************************************************************************************/
 /**
- * @brief Read as a user would, with the call that waits.
+ * @brief Read, with the call that waits or as a job, as this pass goes.
  *
  * @return How it ended.
  */
 static spif_err_t read_all(uint32_t address, uint8_t *data, size_t len)
 {
-    return spif_read(&flash, address, data, len);
+    spif_err_t err = SPIF_ERR_NONE;
+
+    if (through_jobs)
+    {
+        err = spif_read_nb(&flash, address, data, len);
+        err = (err == SPIF_ERR_NONE) ? finish_job() : err;
+    }
+    else
+    {
+        err = spif_read(&flash, address, data, len);
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/
 /**
- * @brief Write as a user would, with the call that waits.
+ * @brief Write, with the call that waits or as a job, as this pass goes.
  *
  * @return How it ended.
  */
 static spif_err_t write_all(uint32_t address, const uint8_t *data, size_t len)
 {
-    return spif_write(&flash, address, data, len);
+    spif_err_t err = SPIF_ERR_NONE;
+
+    if (through_jobs)
+    {
+        err = spif_write_nb(&flash, address, data, len);
+        err = (err == SPIF_ERR_NONE) ? finish_job() : err;
+    }
+    else
+    {
+        err = spif_write(&flash, address, data, len);
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/
 /**
- * @brief Erase a sector as a user would, with the call that waits.
+ * @brief Erase a sector, with the call that waits or as a job, as this pass goes.
  *
  * @return How it ended.
  */
 static spif_err_t erase_sector(uint32_t sector)
 {
-    return spif_erase_sector(&flash, sector);
+    spif_err_t err = SPIF_ERR_NONE;
+
+    if (through_jobs)
+    {
+        err = spif_erase_sector_nb(&flash, sector);
+        err = (err == SPIF_ERR_NONE) ? finish_job() : err;
+    }
+    else
+    {
+        err = spif_erase_sector(&flash, sector);
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/
 /**
- * @brief Erase a 32 KB block as a user would, with the call that waits.
+ * @brief Erase a 32 KB block, with the call that waits or as a job, as this pass goes.
  *
  * @return How it ended.
  */
 static spif_err_t erase_block32(uint32_t block32)
 {
-    return spif_erase_block32(&flash, block32);
+    spif_err_t err = SPIF_ERR_NONE;
+
+    if (through_jobs)
+    {
+        err = spif_erase_block32_nb(&flash, block32);
+        err = (err == SPIF_ERR_NONE) ? finish_job() : err;
+    }
+    else
+    {
+        err = spif_erase_block32(&flash, block32);
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/
 /**
- * @brief Erase a 64 KB block as a user would, with the call that waits.
+ * @brief Erase a 64 KB block, with the call that waits or as a job, as this pass goes.
  *
  * @return How it ended.
  */
 static spif_err_t erase_block(uint32_t block)
 {
-    return spif_erase_block(&flash, block);
+    spif_err_t err = SPIF_ERR_NONE;
+
+    if (through_jobs)
+    {
+        err = spif_erase_block_nb(&flash, block);
+        err = (err == SPIF_ERR_NONE) ? finish_job() : err;
+    }
+    else
+    {
+        err = spif_erase_block(&flash, block);
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/
 /**
- * @brief Erase the whole chip as a user would, with the call that waits.
+ * @brief Erase the whole chip, with the call that waits or as a job, as this pass goes.
  *
  * @return How it ended.
  */
 static spif_err_t erase_chip(void)
 {
-    return spif_erase_chip(&flash);
+    spif_err_t err = SPIF_ERR_NONE;
+
+    if (through_jobs)
+    {
+        err = spif_erase_chip_nb(&flash);
+        err = (err == SPIF_ERR_NONE) ? finish_job() : err;
+    }
+    else
+    {
+        err = spif_erase_chip(&flash);
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/
@@ -4256,11 +4345,41 @@ static bool assert_stops(int which)
                 (void)spif_unique_id(&flash, NULL);
                 break;
 
-#if USES_JOBS
             case 13:
+                (void)spif_read_nb(NULL, 0U, readback, 1U);
+                break;
+
+            case 14:
+                (void)spif_read_nb(&flash, 0U, NULL, 1U);
+                break;
+
+            case 15:
+                (void)spif_write_nb(NULL, 0U, pattern, 1U);
+                break;
+
+            case 16:
+                (void)spif_write_nb(&flash, 0U, NULL, 1U);
+                break;
+
+            case 17:
+                (void)spif_erase_sector_nb(NULL, 0U);
+                break;
+
+            case 18:
+                (void)spif_erase_block32_nb(NULL, 0U);
+                break;
+
+            case 19:
+                (void)spif_erase_block_nb(NULL, 0U);
+                break;
+
+            case 20:
+                (void)spif_erase_chip_nb(NULL);
+                break;
+
+            case 21:
                 (void)spif_process(NULL);
                 break;
-#endif
 
             default:
                 /* No such call. */

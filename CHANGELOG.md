@@ -41,18 +41,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   each MB, and the wait for the mutex. The values shipped are a W25Q128JV's
   longest times plus half again. The fixed 100 ms and 2 s of version 2 are gone.
   `HAL_MAX_DELAY` in any of them waits for ever, as it does in the HAL.
-- **Blocking or non-blocking, chosen with `SPIF_MODE` in `spif_config.h`.**
+- **Calls that wait and calls that do not, always both there.**
   `spif_read()`, `spif_write()` and the erases return once done, as in version
-  2, and that is the default: the smallest code, and a handle with no job in
-  it. With `SPIF_MODE_NON_BLOCKING` each has a `_nb` form, `spif_read_nb()` to
-  `spif_erase_chip_nb()`, that starts it as a job and returns at once. The new
-  `spif_process()` moves the job on, a piece of a read, the next page of a
-  write or the next piece of an erase, for a state machine: `SPIF_ERR_BUSY`
-  while the job runs, then how it ended. By
-  polling a job reads at most `SPIF_POLL_CHUNK` bytes, 4 KB as shipped, per
-  call, so no call keeps the caller long; with DMA it moves by itself. Only
-  the data goes by DMA: commands and status reads, a few bytes each, go by
-  polling. With polling, no DMA code is compiled in at all.
+  2. Each has a `_nb` form, `spif_read_nb()` to `spif_erase_chip_nb()`, that
+  starts it as a job and returns at once. The new `spif_process()` moves the
+  job on, a piece of a read, the next page of a write or the next piece of an
+  erase, for a state machine: `SPIF_ERR_BUSY` while the job runs, then how it
+  ended. A `SPIF_MODE` line in a configuration file from before does nothing
+  now, and can go. By polling a job reads at most `SPIF_POLL_CHUNK` bytes, 4 KB
+  as shipped, per call, so no call keeps the caller long; with DMA it moves by
+  itself. Only the data goes by DMA: commands and status reads, a few bytes
+  each, go by polling. With polling, no DMA code is compiled in at all.
 - A sector is the smallest part the chip erases, `sector_size` bytes: 4 KB on
   nearly every chip, 64 KB or 256 KB on a Spansion FL-S or an old M25P.
 - `spif_write()` takes a pointer to `const` data.
@@ -104,10 +103,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Write protection found by `spif_init()`, which returns the new
   `SPIF_ERR_PROTECTED` with the handle still working. Micron and Spansion
   report a refused write or erase, and spif returns it then too.
-- `SPIF_MODE`, and with `SPIF_MODE_NON_BLOCKING` `spif_read_nb()`,
-  `spif_write_nb()`, `spif_erase_sector_nb()`, `spif_erase_block32_nb()`,
-  `spif_erase_block_nb()`, `spif_erase_chip_nb()`, `spif_process()` and
-  `SPIF_ERR_BUSY`, for jobs.
+- `spif_read_nb()`, `spif_write_nb()`, `spif_erase_sector_nb()`,
+  `spif_erase_block32_nb()`, `spif_erase_block_nb()`, `spif_erase_chip_nb()`,
+  `spif_process()` and `SPIF_ERR_BUSY`, for jobs.
 - A real mutex per chip with an RTOS: CMSIS-RTOS v1 and v2 for FreeRTOS, and
   ThreadX, through osal.
 - Error values that say what went wrong: `SPIF_ERR_INVALID`, `SPIF_ERR_RANGE`,
@@ -163,11 +161,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - `spif_init()` waits for a chip that still erases or stores a page, up to
   `SPIF_TIMEOUT_BLOCK_MS`. After an MCU reset in the middle of an erase the chip
   does not answer for its ID, and was reported as `SPIF_ERR_CHIP`.
-- With `SPIF_MODE_NON_BLOCKING`, `spif_read()`, `spif_write()` and the erases
-  keep the mutex until they have their result. They gave it back when the job
-  ended, and another thread using the chip right then could hide a failed write,
-  or have its own job moved on by the wrong thread and the mutex never given
-  back.
+- `spif_read()`, `spif_write()` and the erases keep the mutex until they have
+  their result, and `spif_process()` tells how its own job ended. The mutex was
+  given back first, and another thread using the chip right then could hide a
+  failed write, or have its own job moved on by the wrong thread and the mutex
+  never given back.
 - A `_nb` call refused with `SPIF_ERR_BUSY` no longer changes what
   `spif_process()` reports: the job that runs, or has just ended, keeps its own
   result.

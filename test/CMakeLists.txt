@@ -65,7 +65,8 @@ set(SPIF_SHIPPED
     SPIF_TIMEOUT_BLOCK_MS=3000U
     SPIF_TIMEOUT_CHIP_PER_MB_MS=18750U)
 
-# With spif_config.h exactly as it ships: the calls that wait, by polling.
+# With spif_config.h exactly as it ships: by polling. Every build runs its tests
+# twice, with the calls that wait and as jobs.
 add_executable(test_spif test_spif.c)
 target_link_libraries(test_spif PRIVATE spif unity)
 target_include_directories(test_spif PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/stub)
@@ -75,36 +76,20 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_spif PRIVATE ${SPIF_WARNINGS})
 endif()
 
-add_test(NAME spif_blocking COMMAND test_spif)
+add_test(NAME spif_polling COMMAND test_spif)
 
-# The calls that wait, by DMA.
 spif_suite(dma
     SPIF_CONFIG_H
-    SPIF_MODE=SPIF_MODE_BLOCKING
-    SPIF_TRANSFER=SPIF_TRANSFER_DMA
-    ${SPIF_SHIPPED})
-
-# Jobs, by polling and by DMA.
-spif_suite(nb
-    SPIF_CONFIG_H
-    SPIF_MODE=SPIF_MODE_NON_BLOCKING
-    SPIF_TRANSFER=SPIF_TRANSFER_POLLING
-    ${SPIF_SHIPPED})
-
-spif_suite(nb_dma
-    SPIF_CONFIG_H
-    SPIF_MODE=SPIF_MODE_NON_BLOCKING
     SPIF_TRANSFER=SPIF_TRANSFER_DMA
     ${SPIF_SHIPPED})
 
 # HAL_MAX_DELAY for the sector and the chip erase times, which waits for ever
 # as it does in the HAL. Only the tests about that run in this build: every
 # other one expects the times spif_config.h ships, and a chip that never
-# finishes would never let it go. Jobs by polling, so a test can move the tick
-# on in the middle of one.
-spif_suite(nb_forever
+# finishes would never let it go. By polling, and with jobs, so a test can move
+# the tick on in the middle of one.
+spif_suite(forever
     SPIF_CONFIG_H
-    SPIF_MODE=SPIF_MODE_NON_BLOCKING
     SPIF_TRANSFER=SPIF_TRANSFER_POLLING
     SPIF_POLL_CHUNK=4096U
     SPIF_TIMEOUT_MUTEX_MS=HAL_MAX_DELAY
@@ -115,28 +100,13 @@ spif_suite(nb_forever
     SPIF_TIMEOUT_BLOCK_MS=3000U
     SPIF_TIMEOUT_CHIP_PER_MB_MS=HAL_MAX_DELAY)
 
-# No RTOS, for each mode and each transfer.
+# No RTOS, for each transfer.
 spif_suite(bare
     OSAL_RTOS=OSAL_RTOS_NONE)
 
 spif_suite(bare_dma
     OSAL_RTOS=OSAL_RTOS_NONE
     SPIF_CONFIG_H
-    SPIF_MODE=SPIF_MODE_BLOCKING
-    SPIF_TRANSFER=SPIF_TRANSFER_DMA
-    ${SPIF_SHIPPED})
-
-spif_suite(bare_nb
-    OSAL_RTOS=OSAL_RTOS_NONE
-    SPIF_CONFIG_H
-    SPIF_MODE=SPIF_MODE_NON_BLOCKING
-    SPIF_TRANSFER=SPIF_TRANSFER_POLLING
-    ${SPIF_SHIPPED})
-
-spif_suite(bare_nb_dma
-    OSAL_RTOS=OSAL_RTOS_NONE
-    SPIF_CONFIG_H
-    SPIF_MODE=SPIF_MODE_NON_BLOCKING
     SPIF_TRANSFER=SPIF_TRANSFER_DMA
     ${SPIF_SHIPPED})
 

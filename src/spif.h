@@ -43,21 +43,11 @@
    USER CODE markers is the user's and survives every update, so a check in it
    could be edited away, and one added later would never reach it. */
 
-/* The values SPIF_MODE and SPIF_TRANSFER can take. They start at 1 on purpose:
-   a misspelt name counts as 0 inside #if, and 0 is then refused below instead
-   of quietly meaning one of them. */
-#define SPIF_MODE_BLOCKING      1
-#define SPIF_MODE_NON_BLOCKING  2
+/* The values SPIF_TRANSFER can take. They start at 1 on purpose: a misspelt
+   name counts as 0 inside #if, and 0 is then refused below instead of quietly
+   meaning one of them. */
 #define SPIF_TRANSFER_POLLING   1
 #define SPIF_TRANSFER_DMA       2
-
-/* Added after the first version, so a configuration file from before has none
-   and gets the calls that wait, as every version before had. */
-#ifndef SPIF_MODE
-#define SPIF_MODE               SPIF_MODE_BLOCKING
-#elif (SPIF_MODE != SPIF_MODE_BLOCKING) && (SPIF_MODE != SPIF_MODE_NON_BLOCKING)
-#error "SPIF_MODE must be SPIF_MODE_BLOCKING or SPIF_MODE_NON_BLOCKING"
-#endif
 
 #ifndef SPIF_TRANSFER
 #error "SPIF_TRANSFER is not defined. Add it to spif_config.h"
@@ -224,7 +214,6 @@ typedef struct
     uint8_t           cmd_erase_block32; /**< 32 KB erase, 0 when the chip has none.       */
     uint8_t           cmd_erase_block;   /**< 64 KB erase, 0 when the chip has none.       */
     osal_mutex_t      mutex;             /**< Lets one thread use the chip at a time.      */
-#if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
     uint8_t           *job_data;         /**< The piece under way, in the caller's buffer. */
     size_t            job_left;          /**< Bytes, or erases, still to go, it included.  */
     uint32_t          job_address;       /**< Where in the chip it goes.                   */
@@ -234,7 +223,6 @@ typedef struct
     spif_err_t        job_result;        /**< How the last job ended, for spif_process().  */
     uint8_t           job_state;         /**< What the job is doing.                       */
     uint8_t           job_command;       /**< The command an erase job sends.              */
-#endif
 
 } spif_priv_t;
 
@@ -305,8 +293,6 @@ spif_err_t spif_erase_chip(spif_t *handle);
  */
 spif_err_t spif_unique_id(spif_t *handle, uint8_t *id);
 
-#if (SPIF_MODE == SPIF_MODE_NON_BLOCKING)
-
 /*****************************************************************************************************/
 /**
  * @brief Start reading len bytes at address, as a job. Returns at once.
@@ -348,8 +334,6 @@ spif_err_t spif_erase_chip_nb(spif_t *handle);
  * @brief Move the job one step: SPIF_ERR_BUSY while it runs, then how it ended. Returns at once.
  */
 spif_err_t spif_process(spif_t *handle);
-
-#endif /* SPIF_MODE == SPIF_MODE_NON_BLOCKING */
 
 #ifdef __cplusplus
 }
