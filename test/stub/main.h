@@ -154,10 +154,10 @@ HAL_StatusTypeDef HAL_SPI_Transmit(SPI_HandleTypeDef *hspi, uint8_t *pData, uint
 
 /*****************************************************************************************************/
 /**
- * @brief Receive from the modelled chip.
+ * @brief Receive from the modelled chip. HAL_SPI_Receive() is left out on purpose: it loses data on an H7.
  */
-HAL_StatusTypeDef HAL_SPI_Receive(SPI_HandleTypeDef *hspi, uint8_t *pData, uint16_t Size,
-                                  uint32_t Timeout);
+HAL_StatusTypeDef HAL_SPI_TransmitReceive(SPI_HandleTypeDef *hspi, const uint8_t *pTxData,
+                                          uint8_t *pRxData, uint16_t Size, uint32_t Timeout);
 
 /*****************************************************************************************************/
 /**

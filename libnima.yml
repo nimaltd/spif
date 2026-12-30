@@ -28,7 +28,7 @@ provides: []
 requires:
   libnima: 1.5.0       # the oldest libNIMA that reads this file
   libraries:
-    - nimaltd/osal >= 1.1.0   # the mutex, osal_pause() and osal_yield(), bare metal or RTOS
+    - nimaltd/osal >= 1.3.0   # the mutex, the semaphore, osal_pause() and osal_yield(), bare metal or RTOS
   peripherals:
     - type: spi
       count: 1

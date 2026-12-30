@@ -52,6 +52,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   as shipped, per call, so no call keeps the caller long; with DMA it moves by
   itself. Only the data goes by DMA: commands and status reads, a few bytes
   each, go by polling. With polling, no DMA code is compiled in at all.
+- A read by polling is right on an H5, H7 and U5 too when another thread or an
+  interrupt takes the CPU meanwhile: it sends as it receives, so the clock
+  waits, where `HAL_SPI_Receive()` would lose data and time out.
 - A sector is the smallest part the chip erases, `sector_size` bytes: 4 KB on
   nearly every chip, 64 KB or 256 KB on a Spansion FL-S or an old M25P.
 - `spif_write()` takes a pointer to `const` data.
@@ -60,9 +63,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The RTOS is reached through [osal](https://github.com/nimaltd/osal), which the installer
   puts in with spif, and it is set once in `osal_config.h` for every library
   that uses osal. With an RTOS, every call has to come from a thread once the
-  RTOS runs, `spif_init()` included. It needs osal 1.1.0 or newer: a wait
-  for the chip or the DMA calls `osal_pause()`, a tick's sleep with an RTOS
-  and none without, and a read by polling calls `osal_yield()` between its
+  RTOS runs, `spif_init()` included. It needs osal 1.3.0 or newer: a wait
+  for the chip calls `osal_pause()`, a tick's sleep with an RTOS and none
+  without, a wait for the DMA sleeps until `spif_irq()`, called from the HAL's
+  SPI callbacks, wakes the thread, or a tick at a time without that call, and a read by polling calls `osal_yield()` between its
   pieces, so the threads of the same priority get a turn.
 - Installed with [stm32-installer](https://github.com/nimaltd/stm32-installer)
   rather than the STM32CubeMX pack. `spif_config.h` is replaced on every

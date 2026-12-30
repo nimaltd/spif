@@ -177,7 +177,7 @@ typedef enum
     SPIF_ERR_RANGE     = 2, /**< Past the end of the chip, or a number too high.             */
     SPIF_ERR_SPI       = 3, /**< The SPI transfer failed.                                    */
     SPIF_ERR_TIMEOUT   = 4, /**< Not finished in the time spif_config.h allows.              */
-    SPIF_ERR_MUTEX     = 5, /**< The RTOS could not create or take the mutex.                */
+    SPIF_ERR_MUTEX     = 5, /**< The RTOS could not create the mutex, or take it.            */
     SPIF_ERR_CHIP      = 6, /**< No chip answered, or one this driver does not know.         */
     SPIF_ERR_PROTECTED = 7, /**< Write protected: the chip will not change some or all of it. */
     SPIF_ERR_BUSY      = 8, /**< A job still runs: ask spif_process() again.                 */
@@ -214,6 +214,9 @@ typedef struct
     uint8_t           cmd_erase_block32; /**< 32 KB erase, 0 when the chip has none.       */
     uint8_t           cmd_erase_block;   /**< 64 KB erase, 0 when the chip has none.       */
     osal_mutex_t      mutex;             /**< Lets one thread use the chip at a time.      */
+#if (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
+    osal_sem_t        moved;             /**< Given by spif_irq() when the DMA is done.    */
+#endif
     uint8_t           *job_data;         /**< The piece under way, in the caller's buffer. */
     size_t            job_left;          /**< Bytes, or erases, still to go, it included.  */
     uint32_t          job_address;       /**< Where in the chip it goes.                   */
@@ -334,6 +337,12 @@ spif_err_t spif_erase_chip_nb(spif_t *handle);
  * @brief Move the job one step: SPIF_ERR_BUSY while it runs, then how it ended. Returns at once.
  */
 spif_err_t spif_process(spif_t *handle);
+
+/*****************************************************************************************************/
+/**
+ * @brief Wake the thread that waits for the DMA. From the HAL's SPI callbacks.
+ */
+void spif_irq(spif_t *handle);
 
 #ifdef __cplusplus
 }

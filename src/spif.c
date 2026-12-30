@@ -364,6 +364,15 @@ spif_err_t spif_init(spif_t *handle, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_p
             break;
         }
 
+#if (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
+        /* What a thread sleeps on while the DMA moves its data. */
+        if (osal_sem_create(&handle->priv.moved) != OSAL_ERR_NONE)
+        {
+            err = SPIF_ERR_MUTEX;
+            break;
+        }
+#endif
+
         /* Only now may the other calls use it. */
         handle->info.size = size;
         err               = protection;
@@ -892,6 +901,27 @@ spif_err_t spif_process(spif_t *handle)
     return err;
 }
 
+/*****************************************************************************************************/
+/**
+ * @brief Wake the thread that waits for the DMA, from the HAL's callbacks for the end and the error.
+ *
+ * Without this call the thread finds out at the next tick of the RTOS. Extra
+ * calls, such as for another device on the same SPI, do no harm. By polling, and
+ * without an RTOS, it changes nothing.
+ *
+ * @param[in,out] handle  Handle from spif_init().
+ */
+void spif_irq(spif_t *handle)
+{
+    assert_param(handle != NULL);
+
+#if (SPIF_TRANSFER == SPIF_TRANSFER_DMA)
+    osal_sem_give(&handle->priv.moved);
+#else
+    (void)handle;
+#endif
+}
+
 /*
  * ****************************************************************************************************
  * Private function implementations
@@ -1008,7 +1038,13 @@ static spif_err_t spif_until_moved(spif_t *handle)
     /* Asked after a sleep, not before: the transfer has only just started. */
     while (err == SPIF_ERR_BUSY)
     {
-        osal_pause();
+#if (OSAL_RTOS != OSAL_RTOS_NONE)
+        /* Until spif_irq(), or a tick at most, so it goes on without that call
+           too. A page is out in a fraction of a tick, and a whole one slept for
+           each would halve the speed of a write. The HAL is asked either way:
+           another device on this SPI may have woken it. */
+        (void)osal_sem_take(&handle->priv.moved, 1U);
+#endif
         err = spif_moved(handle, start);
     }
 
@@ -2125,9 +2161,13 @@ static spif_err_t spif_transfer(spif_t *handle, uint8_t *data, size_t len, bool 
             chunk = SPIF_TRANSFER_LIMIT;
         }
 
-        /* Each piece gets the time spif_config.h allows a transfer. */
-        status = receive ? HAL_SPI_Receive(handle->priv.hspi, &data[done], (uint16_t)chunk,
-                                           SPIF_TIMEOUT_TRANSFER_MS)
+        /* Each piece gets the time spif_config.h allows a transfer. Received
+           by sending as well: on an H5, H7 or U5 HAL_SPI_Receive() lets the
+           clock run on, and another thread or an interrupt that takes the CPU
+           for more than a FIFO of 8 bytes loses data. Sending, the clock waits
+           for the CPU. The chip does not look at what is sent meanwhile. */
+        status = receive ? HAL_SPI_TransmitReceive(handle->priv.hspi, &data[done], &data[done],
+                                                   (uint16_t)chunk, SPIF_TIMEOUT_TRANSFER_MS)
                          : HAL_SPI_Transmit(handle->priv.hspi, &data[done], (uint16_t)chunk,
                                             SPIF_TIMEOUT_TRANSFER_MS);
         err    = spif_hal_error(status);

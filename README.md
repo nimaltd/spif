@@ -305,8 +305,45 @@ For DMA, set up CubeMX like this:
 1. In the SPI's **DMA Settings**, add a stream for `SPIx_RX` and one for `SPIx_TX`, both Normal mode, byte wide. A read needs both: the HAL clocks bytes out while it receives
 2. In **NVIC Settings**, enable the SPI global interrupt. CubeMX enables the DMA stream interrupts for you
 3. Set `SPIF_TRANSFER` to `SPIF_TRANSFER_DMA` in `spif_config.h`
+4. With an RTOS, tell spif from the HAL's callbacks that a transfer has ended:
 
-On an F7 or H7 with the data cache on, the DMA and the CPU can see different copies of a buffer. Keep the buffers in memory the cache does not cover, or turn the cache off. On an H7, DMA1 and DMA2 cannot reach the DTCM RAM at `0x20000000`, so keep the buffers in AXI SRAM at `0x24000000` or higher.
+```c
+void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *hspi)
+{
+    if (hspi == &hspi1)
+    {
+        spif_irq(&flash);
+    }
+}
+
+void HAL_SPI_RxCpltCallback(SPI_HandleTypeDef *hspi)
+{
+    if (hspi == &hspi1)
+    {
+        spif_irq(&flash);
+    }
+}
+
+void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi)
+{
+    if (hspi == &hspi1)
+    {
+        spif_irq(&flash);
+    }
+}
+```
+
+`spif_irq()` wakes the thread that waits in `spif_read()` or `spif_write()`, which sleeps meanwhile and leaves the CPU to your other threads. Without it everything works, but the thread finds out at the next tick of the RTOS. Measured on an STM32H7B0 with a W25Q64 at 17.5 MHz, FreeRTOS and a tick of 1 ms:
+
+| By DMA | With `spif_irq()` | Without |
+|---|---|---|
+| Write 64 KB | 255 ms, 88 % of the CPU left to other threads | 512 ms, 92 % |
+| Read 64 KB | 30.2 ms, 93 % | 32.0 ms, 93 % |
+| Read 16 bytes | 0.05 ms | 1 ms |
+
+With several chips on one SPI, call it for each: an extra call does no harm. With FreeRTOS, keep the SPI and DMA interrupts at priority 5 or a greater number, as CubeMX sets them, since `spif_irq()` calls the RTOS. Bare metal, and for the `_nb` calls, it is not needed.
+
+On an F7 or H7 with the data cache on, the DMA and the CPU can see different copies of a buffer. Keep the buffers in memory the cache does not cover, or turn the cache off. On an H7, DMA1 and DMA2 cannot reach the DTCM RAM at `0x20000000`, so keep the buffers in AXI SRAM at `0x24000000` or higher. SPI6 has a DMA of its own there, the BDMA, or BDMA2 on an H7A3, H7B0 or H7B3, which reaches only the SRAM at `0x38000000`. A buffer the DMA cannot reach ends in `SPIF_ERR_SPI`.
 
 ### A file system, LittleFS
 
@@ -386,7 +423,7 @@ Anything else littlefs takes, such as `block_cycles`, can be changed in `fs.cfg`
 
 **With more than one thread.** spif's mutex protects one access to the chip, and a file operation makes many. Add `#define LFS_THREADSAFE` to `lfs_defines.h`, between its `USER CODE` lines, and the port gives littlefs a lock of its own, through osal, held for as long as `SPIF_TIMEOUT_MUTEX_MS` allows. Without it, use the file system from one thread.
 
-With DMA on an F7 or H7, littlefs's caches inside `spif_lfs_t` are what the DMA reads into, so the note on the data cache above applies to `fs` as well.
+With DMA, littlefs's caches inside `spif_lfs_t` are what the DMA reads into, so on an F7 or H7 the [notes on memory](#dma) apply to `fs` as well, to the cache of each open file, and to your own buffer in an `lfs_file_read()` of a whole sector or more, which littlefs reads into it directly.
 
 littlefs has its own BSD-3-Clause license, and its `LICENSE.md` is installed with it. A product that ships it has to reproduce that notice in its documentation.
 
@@ -400,7 +437,7 @@ A Micron or a Spansion FL-S reports a refused write or erase, and spif returns `
 
 ### With an RTOS
 
-Set `OSAL_RTOS` in your `osal_config.h` and each chip gets its own mutex, created by `spif_init()`. A call that finds another thread using the chip waits for it, up to `SPIF_TIMEOUT_MUTEX_MS`. So two threads that use the calls that wait on the same chip simply take turns. While a write or an erase waits for the chip, or a transfer for the DMA, the calls that wait sleep a tick at a time through `osal_pause()`, and your other threads run. Between the pieces of a read by polling they only yield, through `osal_yield()`: the threads of the same priority get a turn, and the read is not slowed.
+Set `OSAL_RTOS` in your `osal_config.h` and each chip gets its own mutex, created by `spif_init()`. A call that finds another thread using the chip waits for it, up to `SPIF_TIMEOUT_MUTEX_MS`. So two threads that use the calls that wait on the same chip simply take turns. While a write or an erase waits for the chip, the calls that wait sleep a tick at a time through `osal_pause()`, and your other threads run. While the DMA works they sleep until [`spif_irq()`](#dma) wakes them, or a tick at a time without it. Between the pieces of a read by polling they only yield, through `osal_yield()`: the threads of the same priority get a turn, and the read is not slowed.
 
 Start the RTOS first. With one set, call every spif function from a thread, `spif_init()` included, and never from `main()` before the kernel starts: the mutex and the sleeps need a running RTOS.
 
@@ -453,6 +490,7 @@ The same as jobs, for code that does not wait:
 | `spif_err_t spif_erase_block_nb(spif_t *handle, uint32_t block)` | Start erasing 64 KB block number `block`, as a job |
 | `spif_err_t spif_erase_chip_nb(spif_t *handle)` | Start erasing the whole chip, as a job |
 | `spif_err_t spif_process(spif_t *handle)` | Move the job one step, and return at once: `SPIF_ERR_BUSY` while it runs, then how it ended |
+| `void spif_irq(spif_t *handle)` | Wake the thread that waits for the DMA. From the HAL's [SPI callbacks](#dma), and only useful with DMA and an RTOS |
 
 With the littlefs option, `spif_lfs.h` adds one more:
 
@@ -480,7 +518,7 @@ To go from one unit to another, go through the address: the first page of sector
 | `SPIF_ERR_RANGE` | `address + len` runs past the end of the chip, or a sector or block number past the last. Nothing was sent |
 | `SPIF_ERR_SPI` | The SPI transfer failed. With DMA, also a DMA error |
 | `SPIF_ERR_TIMEOUT` | A step took longer than `spif_config.h` allows, or another thread kept the chip too long |
-| `SPIF_ERR_MUTEX` | The RTOS could not create the mutex, usually a heap that is too small, or refused it, as from an interrupt |
+| `SPIF_ERR_MUTEX` | The RTOS could not create the mutex, or the semaphore DMA needs, usually a heap that is too small, or refused it, as from an interrupt |
 | `SPIF_ERR_CHIP` | No chip answered, or one this driver does not support |
 | `SPIF_ERR_PROTECTED` | Write protection is on, or the chip refused a write or erase. From `spif_init()` the handle still works |
 | `SPIF_ERR_BUSY` | A job is still running, so this call was refused. Nothing was sent |
@@ -569,6 +607,8 @@ You also no longer need CubeMX's "Generate peripheral initialization as a pair o
 **`SPIF_ERR_INVALID` from an erase.** The chip's sectors are bigger than what was asked: a Spansion FL-S or an old M25P has no 4 KB erase, and the ones with 256 KB sectors no 64 KB one either. Check `flash.info.sector_size`.
 
 **With DMA, every read or write ends in `SPIF_ERR_TIMEOUT`.** The DMA never finished, almost always because the SPI global interrupt is off. Check the [DMA setup](#dma).
+
+**With DMA and an RTOS, a write is half as fast as by polling.** The HAL's callbacks do not call `spif_irq()`. See the [DMA setup](#dma).
 
 **`SPIF_ERR_MUTEX` from `spif_init()`.** The RTOS could not create the mutex, which almost always means its heap is full. Make `configTOTAL_HEAP_SIZE` bigger in CubeMX's FreeRTOS settings.
 

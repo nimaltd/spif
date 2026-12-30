@@ -231,6 +231,13 @@ static uint32_t           mutex_last_wait    = 0U;
 static int                sleeps             = 0;
 static int                yields             = 0;
 
+/* The semaphore, and whether the HAL's callbacks call spif_irq(), as the README
+   shows. Without it a wait for the DMA lasts its whole tick. */
+static const osal_sem_t   *sem_created_at    = NULL;
+static bool               sem_create_fails   = false;
+static bool               sem_given          = false;
+static bool               irq_wired          = true;
+
 /* How read_all() and the helpers beside it work: with the calls that wait, or
    with a _nb call and spif_process() until the job has ended. main() runs the
    tests once each way. */
@@ -420,19 +427,20 @@ HAL_StatusTypeDef HAL_SPI_Transmit(SPI_HandleTypeDef *hspi, uint8_t *pData, uint
  *
  * @return HAL_OK, or what the test chose for a failing call.
  */
-HAL_StatusTypeDef HAL_SPI_Receive(SPI_HandleTypeDef *hspi, uint8_t *pData, uint16_t Size,
-                                  uint32_t Timeout)
+HAL_StatusTypeDef HAL_SPI_TransmitReceive(SPI_HandleTypeDef *hspi, const uint8_t *pTxData,
+                                          uint8_t *pRxData, uint16_t Size, uint32_t Timeout)
 {
     HAL_StatusTypeDef status = HAL_OK;
     uint16_t          i      = 0U;
 
+    (void)pTxData;
     chip.last_timeout = Timeout;
 
     if (chip_spi_begin(hspi, Size, &status))
     {
         for (i = 0U; i < Size; i++)
         {
-            pData[i] = chip_give();
+            pRxData[i] = chip_give();
         }
 
         now_us += (uint32_t)Size * BYTE_US;
@@ -643,6 +651,92 @@ void osal_mutex_unlock(osal_mutex_t *mutex)
 
 /*****************************************************************************************************/
 /**
+ * @brief Create the fake semaphore, empty, unless the test says it cannot be made.
+ *
+ * @param[out] sem  Semaphore to create.
+ * @return OSAL_ERR_NONE or OSAL_ERR_SEM.
+ */
+osal_err_t osal_sem_create(osal_sem_t *sem)
+{
+    osal_err_t err = OSAL_ERR_SEM;
+
+    if (!sem_create_fails)
+    {
+        sem_created_at = sem;
+        sem_given      = false;
+        err            = OSAL_ERR_NONE;
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Sleep until the semaphore is given, which the end of a DMA transfer does, or the time is over.
+ *
+ * @param[in,out] sem         Semaphore to take.
+ * @param[in]     timeout_ms  The wait it was given.
+ * @return OSAL_ERR_NONE or OSAL_ERR_TIMEOUT.
+ */
+osal_err_t osal_sem_take(osal_sem_t *sem, uint32_t timeout_ms)
+{
+    osal_err_t err    = OSAL_ERR_NONE;
+    uint32_t   end_us = now_us + (timeout_ms * 1000U);
+
+#if (OSAL_RTOS == OSAL_RTOS_NONE)
+    chip_fault("waited for a semaphore with no RTOS");
+#endif
+
+    if ((sem == NULL) || (sem != sem_created_at))
+    {
+        chip_fault("waited for a semaphore never created");
+    }
+
+    if (!sem_given)
+    {
+        sleeps++;
+
+#if USES_DMA
+        /* The HAL's callback, in the interrupt that ends the transfer. A test
+           with a handle of its own has none. */
+        if (irq_wired && (sem == &flash.priv.moved) && chip.dma_running && !chip.dma_stall &&
+            (chip.dma_done_us <= end_us))
+        {
+            now_us = (chip.dma_done_us > now_us) ? chip.dma_done_us : now_us;
+            spif_irq(&flash);
+        }
+#endif
+    }
+
+    if (!sem_given)
+    {
+        now_us = end_us;
+        err    = OSAL_ERR_TIMEOUT;
+    }
+
+    sem_given = false;
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Give the fake semaphore.
+ *
+ * @param[in,out] sem  Semaphore to give.
+ */
+void osal_sem_give(osal_sem_t *sem)
+{
+    if (sem != sem_created_at)
+    {
+        chip_fault("gave a semaphore never created");
+    }
+
+    sem_given = true;
+}
+
+/*****************************************************************************************************/
+/**
  * @brief Sleep, by moving the clock on.
  *
  * @param[in] ms  Milliseconds.
@@ -686,6 +780,10 @@ void setUp(void)
     lock_result        = OSAL_ERR_NONE;
     mutex_create_fails = false;
     mutex_created_at   = NULL;
+    sem_created_at     = NULL;
+    sem_create_fails   = false;
+    sem_given          = false;
+    irq_wired          = true;
     mutex_creates      = 0;
     assert_expected    = false;
     asserts            = 0;
@@ -2725,6 +2823,60 @@ void test_a_stuck_dma_is_stopped_at_its_time(void)
 
 /*****************************************************************************************************/
 /**
+ * @brief With an RTOS spif_irq() ends the wait for the DMA, and without that call a tick does.
+ */
+void test_the_dma_interrupt_ends_the_wait(void)
+{
+#if (OSAL_RTOS != OSAL_RTOS_NONE)
+    uint32_t start = 0U;
+
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
+
+    /* A page takes 256 us on this bus, and then a tick while the chip stores it. */
+    sleeps = 0;
+    start  = now_us;
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_write(&flash, 0U, pattern, 1024U));
+    TEST_ASSERT_TRUE_MESSAGE((now_us - start) < 5500U, "a page cost more than a tick and its own time");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(8, sleeps, "kept the CPU while the DMA or the chip worked");
+
+    /* Not called from the callbacks: slower, and as right. */
+    irq_wired = false;
+    start     = now_us;
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_write(&flash, 4096U, pattern, 1024U));
+    TEST_ASSERT_TRUE((now_us - start) >= 8000U);
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read(&flash, 4096U, readback, 1024U));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(pattern, readback, 1024U);
+#endif
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A wake from before, as from another device on the SPI, does not end a read early.
+ */
+void test_a_wake_from_before_ends_no_read(void)
+{
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_write(&flash, 0U, pattern, 1024U));
+
+    spif_irq(&flash);
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_NONE, spif_read(&flash, 0U, readback, 1024U));
+    TEST_ASSERT_FALSE_MESSAGE(chip.dma_running, "returned with the DMA still at work");
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(pattern, readback, 1024U);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A semaphore that cannot be made is reported as the mutex is.
+ */
+void test_no_semaphore_is_reported(void)
+{
+    sem_create_fails = true;
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_MUTEX, init_chip(SPIF_MANUFACTURER_WINBOND, CHIP_16MB));
+    TEST_ASSERT_EQUAL_INT(SPIF_ERR_INVALID, spif_read(&flash, 0U, readback, 1U));
+}
+
+/*****************************************************************************************************/
+/**
  * @brief A DMA transfer that ends in an error is reported.
  */
 void test_a_dma_error_is_reported(void)
@@ -3092,6 +3244,9 @@ int main(void)
         RUN_TEST(test_every_command_on_every_chip);
 #if USES_DMA
         RUN_TEST(test_a_stuck_dma_is_stopped_at_its_time);
+        RUN_TEST(test_the_dma_interrupt_ends_the_wait);
+        RUN_TEST(test_a_wake_from_before_ends_no_read);
+        RUN_TEST(test_no_semaphore_is_reported);
         RUN_TEST(test_a_dma_error_is_reported);
 #endif
 
