@@ -117,7 +117,7 @@ Run the same command again. The code is replaced. osal is updated only when spif
 By default you get the newest code on `main`. To hold a project on one version, add `--ref` with a commit:
 
 ```bash
-libnima nimaltd/spif --ref 802998e
+libnima nimaltd/spif --ref 163419a
 ```
 
 ### Or copy the files in by hand
